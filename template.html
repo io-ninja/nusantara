@@ -1,0 +1,660 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NUSANTARA — Peta Live Indonesia: Kereta · Kapal · Pesawat · Komoditas</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--ink:#111;--paper:#FFF6E9;--accent:#FFD02F;--accent2:#4ECDC4;--danger:#FF6B6B;--card:#fff}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100dvh;font-family:"Space Grotesk",system-ui,sans-serif;background:var(--paper);color:var(--ink);overflow:hidden}
+body{display:flex;flex-direction:column}
+header{flex:none;display:flex;align-items:center;gap:12px;padding:10px 14px;padding-top:calc(10px + env(safe-area-inset-top));background:var(--accent);border-bottom:3px solid var(--ink);flex-wrap:wrap}
+header h1{font-size:22px;letter-spacing:.5px}
+header .sub{font-size:12px;font-weight:600}
+.chip{border:2px solid var(--ink);background:var(--card);padding:3px 9px;font-size:12px;font-weight:700;box-shadow:2px 2px 0 var(--ink)}
+.chip.on{background:#9BE15D}
+.stats{display:flex;gap:8px;margin-left:auto;flex-wrap:wrap}
+.stat{background:var(--card);border:2px solid var(--ink);box-shadow:2px 2px 0 var(--ink);padding:4px 10px;text-align:center}
+.stat b{display:block;font-size:16px;line-height:1.1}
+.stat span{font-size:10px;font-weight:700;letter-spacing:.5px}
+main{display:flex;flex:1;min-height:0;position:relative}
+#map{flex:1;z-index:1}
+aside{width:330px;background:var(--paper);border-right:3px solid var(--ink);overflow-y:auto;padding:12px;z-index:5}
+.panel{background:var(--card);border:3px solid var(--ink);box-shadow:4px 4px 0 var(--ink);padding:12px;margin-bottom:12px}
+.panel h2{font-size:14px;margin-bottom:8px;letter-spacing:.5px}
+.panel h3{font-size:12px;margin:10px 0 6px;letter-spacing:.5px}
+button{font:inherit;font-weight:700;border:2px solid var(--ink);background:var(--card);padding:7px 10px;cursor:pointer;box-shadow:2px 2px 0 var(--ink)}
+button:active{transform:translate(1px,1px);box-shadow:1px 1px 0 var(--ink)}
+button.on{background:var(--accent)}
+button.on2{background:var(--accent2)}
+.fbtn{display:block;width:100%;text-align:left;margin-bottom:6px}
+.fbtn .n{float:right;background:var(--ink);color:#fff;padding:0 6px;font-size:12px}
+.fbtn .dot{display:inline-block;width:11px;height:11px;border:1.5px solid var(--ink);margin-right:6px;vertical-align:-1px}
+input[type=search]{width:100%;font:inherit;font-size:16px;padding:8px;border:2px solid var(--ink);margin-bottom:8px}
+input[type=range]{width:100%;accent-color:var(--ink)}
+.item{border:2px solid var(--ink);background:var(--card);padding:8px;margin-bottom:8px;cursor:pointer;box-shadow:2px 2px 0 var(--ink)}
+.item b{font-size:14px}
+.item small{display:block;font-size:12px}
+.item .route{font-weight:700;color:#0a6c66}
+#detail{position:absolute;top:12px;right:12px;width:320px;max-height:calc(100% - 24px);overflow-y:auto;z-index:10;display:none}
+#detail.open{display:block}
+#detail .close{float:right}
+#detail .handle{width:44px;height:5px;background:#999;border-radius:3px;margin:0 auto 8px;display:none}
+.kv{display:flex;justify-content:space-between;font-size:13px;padding:3px 0;border-bottom:1px dashed #bbb;gap:8px}
+.kv b{text-align:right}
+.badge{display:inline-block;border:2px solid var(--ink);padding:1px 7px;font-size:11px;font-weight:800;background:var(--accent2);color:var(--ink)}
+.badge.live{background:#9BE15D}
+.mapbtns{position:absolute;left:12px;bottom:24px;z-index:10;display:flex;flex-direction:column;gap:8px}
+#menuBtn{display:none}
+#backdrop{display:none;position:absolute;inset:0;background:rgba(0,0,0,.45);z-index:4}
+#backdrop.on{display:block}
+#closeSide{display:none;width:100%;margin-bottom:12px;background:var(--danger);color:#fff;position:sticky;top:0;z-index:2}
+#hintBar{position:absolute;bottom:76px;left:50%;transform:translateX(-50%);z-index:11;background:var(--ink);color:#fff;border:2px solid var(--ink);box-shadow:3px 3px 0 rgba(0,0,0,.35);padding:8px 12px;font-size:13px;font-weight:700;display:none;max-width:92vw;text-align:center}
+#zoomChip{position:absolute;top:12px;right:12px;z-index:9;background:var(--card);border:2px solid var(--ink);box-shadow:2px 2px 0 var(--ink);padding:3px 9px;font-size:12px;font-weight:800}
+#zoomHint{position:absolute;top:48px;right:12px;z-index:9;background:var(--accent);border:2px solid var(--ink);box-shadow:2px 2px 0 var(--ink);padding:7px 10px;font-size:12px;font-weight:800;display:none;max-width:70vw;text-align:left}
+#legend{position:absolute;left:12px;bottom:76px;z-index:8;background:var(--card);border:2px solid var(--ink);box-shadow:2px 2px 0 var(--ink);padding:7px 10px;font-size:11px;font-weight:700;line-height:1.8;max-height:38dvh;overflow-y:auto}
+#legend i{display:inline-block;width:11px;height:11px;border:1.5px solid var(--ink);margin-right:6px;vertical-align:-1px}
+#legend h4{font-size:11px;margin:2px 0}
+.mapbtns{z-index:3}
+#hintBar button{background:var(--accent);margin-left:8px;padding:2px 8px;min-height:0}
+#emptyHint{position:absolute;top:14px;left:50%;transform:translateX(-50%);z-index:9;background:var(--card);border:3px solid var(--ink);box-shadow:3px 3px 0 var(--ink);padding:8px 14px;font-weight:700;font-size:13px;display:none;text-align:center;max-width:88vw}
+.prog{height:12px;border:2px solid var(--ink);background:#eee;margin:6px 0;position:relative}
+.prog i{position:absolute;inset:0;right:auto;background:var(--accent2)}
+table.sched{width:100%;border-collapse:collapse;font-size:12px;margin-top:6px}
+table.sched td,table.sched th{border-bottom:1px dashed #bbb;padding:3px 4px;text-align:left}
+table.sched tr.now{background:var(--accent)}
+.plane-ico,.ship-ico{display:flex;align-items:center;justify-content:center;background:none;border:none}
+.plane-ico svg,.ship-ico svg{filter:drop-shadow(1px 1px 0 rgba(0,0,0,.5))}
+footer{flex:none;font-size:11px;padding:6px 12px;border-top:3px solid var(--ink);background:var(--paper)}
+@media(pointer:coarse){button{min-height:42px}.item{padding:11px}}
+@media(max-width:900px){
+  aside{position:absolute;top:0;left:0;bottom:0;width:min(85vw,340px);transform:translateX(-105%);transition:transform .2s;box-shadow:4px 0 0 var(--ink)}
+  aside.open{transform:none}
+  #menuBtn{display:inline-block}
+  #closeSide{display:block}
+  #detail{top:auto;bottom:0;left:0;right:0;width:100%;max-height:52dvh}
+  #detail .handle{display:block}
+  header h1{font-size:18px}
+  header .sub{display:none}
+}
+@media(max-width:640px){
+  .stats{gap:5px}
+  .stats .stat{padding:2px 6px}
+  .stats .stat b{font-size:12px}
+  .stats .stat span{font-size:8px}
+  header{gap:8px;padding:8px 10px;padding-top:calc(8px + env(safe-area-inset-top))}
+  header h1{font-size:16px}
+  #legend{display:none!important}
+  footer{display:none}
+}
+</style>
+</head>
+<body>
+<header>
+  <button id="menuBtn">☰</button>
+  <div><h1>🗺 NUSANTARA</h1><div class="sub">Kereta · Kapal · Pesawat · Komoditas — satu peta Indonesia</div></div>
+  <span class="chip on" id="liveChip">MEMUAT…</span>
+  <div class="stats">
+    <div class="stat"><b id="stTrain">–</b><span>KERETA</span></div>
+    <div class="stat"><b id="stShip">–</b><span>KAPAL</span></div>
+    <div class="stat"><b id="stPlane">–</b><span>PESAWAT</span></div>
+  </div>
+</header>
+<main>
+  <div id="backdrop"></div>
+  <aside id="side">
+    <button id="closeSide">✕ Tutup Panel</button>
+    <div class="panel"><h2>CARI SEMUA</h2>
+      <input type="search" id="q" placeholder="Kereta / kapal / pesawat / tempat…">
+      <div id="searchRes"></div>
+    </div>
+    <div class="panel"><h2>TRANSPORTASI</h2>
+      <button class="fbtn on" id="tglTrain" aria-pressed="true">🚂 Kereta (SEPOOR) <span class="n" id="nTrain">–</span></button>
+      <button class="fbtn" id="tglShip" aria-pressed="false">🚢 Kapal (SEGARA) <span class="n" id="nShip">–</span></button>
+      <button class="fbtn on" id="tglPlane" aria-pressed="true">✈️ Pesawat (ANGKASA) <span class="n" id="nPlane">–</span></button>
+      <div id="trainCtl">
+        <h3>WAKTU KERETA <span id="simClock" style="float:right"></span></h3>
+        <input type="range" id="scrub" min="0" max="1439" value="0">
+        <div style="display:flex;gap:6px;margin-top:6px">
+          <button id="btnNow" class="on" style="flex:1">Sekarang</button>
+          <button id="btnPlay" style="flex:1">▶ Putar</button>
+        </div>
+        <div style="font-size:11px;margin-top:6px">GPS kereta: <b id="gpsChip">menghubungkan…</b></div>
+      </div>
+      <div id="shipFilters" style="display:none"><h3>JENIS KAPAL</h3><div id="shipFilterBtns"></div></div>
+      <div id="planeFilters"><h3>JENIS PESAWAT</h3><div id="planeFilterBtns"></div></div>
+    </div>
+    <div class="panel"><h2>KOMODITAS</h2>
+      <div style="display:flex;gap:6px;margin-bottom:8px">
+        <button id="komAllOn" style="flex:1">Semua Nyala</button>
+        <button id="komAllOff" style="flex:1">Semua Mati</button>
+      </div>
+      <div id="polyBtns"></div>
+      <div id="pointBtns"></div>
+      <div style="font-size:11px;margin-top:6px" id="polyHint">Poligon dimuat per area peta yang terlihat. Perbesar peta untuk memuat.</div>
+    </div>
+    <div class="panel"><h2>TEMPAT</h2>
+      <button class="fbtn" id="tglStation" aria-pressed="false">🚉 Stasiun <span class="n" id="nStation">–</span></button>
+      <button class="fbtn" id="tglPort" aria-pressed="false">⚓ Pelabuhan <span class="n" id="nPort">–</span></button>
+      <button class="fbtn" id="tglAirport" aria-pressed="false">🛫 Bandara <span class="n" id="nAirport">–</span></button>
+      <button class="fbtn" id="btnID">Seluruh Indonesia</button>
+      <button class="fbtn" id="btnLoc">Lokasi Saya</button>
+    </div>
+    <div class="panel"><h2 id="listTitle">DI AREA INI</h2><div id="list"></div></div>
+    <div class="panel"><h2>SUMBER DATA</h2>
+      <div style="font-size:12px;line-height:1.8">
+        Kereta: <a href="https://168railway.com" target="_blank" rel="noopener">168Railway</a> (GAPEKA + GPS live)<br>
+        Kapal: <a href="https://www.marinetraffic.com" target="_blank" rel="noopener">MarineTraffic</a>, <a href="https://openwaters.io" target="_blank" rel="noopener">Open Waters AIS</a>, <a href="https://jadwalkapal.id" target="_blank" rel="noopener">jadwalkapal.id</a> (PELNI), <a href="https://dataweb.bmkg.go.id" target="_blank" rel="noopener">BMKG</a><br>
+        Pesawat: <a href="https://www.flightradar24.com" target="_blank" rel="noopener">Flightradar24</a>, <a href="https://opensky-network.org" target="_blank" rel="noopener">OpenSky Network</a>, <a href="https://www.adsb.fi" target="_blank" rel="noopener">adsb.fi</a>, <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a><br>
+        Komoditas: <a href="https://geoportal.pertanian.go.id" target="_blank" rel="noopener">Kementan</a>, <a href="https://kspservices.big.go.id/satupeta" target="_blank" rel="noopener">BIG Satu Peta</a>, <a href="https://data.humdata.org" target="_blank" rel="noopener">WFP via HDX</a><br>
+        Bandara: <a href="https://ourairports.com" target="_blank" rel="noopener">OurAirports</a>
+      </div>
+    </div>
+  </aside>
+  <div id="map"></div>
+  <div id="zoomChip">Zoom 5</div>
+  <button id="zoomHint"></button>
+  <div id="legend"></div>
+  <div id="hintBar">Nyalakan layer di panel kiri, ketuk objek di peta untuk detailnya.<button id="hintOk">OK</button></div>
+  <div id="emptyHint">Tidak ada objek di area ini — geser peta atau nyalakan layer lain.</div>
+  <div class="mapbtns"><button id="btnRefresh">↻ Refresh</button></div>
+  <div id="detail" class="panel"></div>
+</main>
+<footer>NUSANTARA v1.1 — SEPOOR + SEGARA + ANGKASA + KOMODITAS dalam satu peta · pemakaian pribadi</footer>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const DATA_B64="__DATA_B64__";
+const KOM_B64="__KOM_B64__";
+const $=id=>document.getElementById(id);
+const pad=n=>String(n).padStart(2,"0");
+const DAY=86400000;
+function distKm(a,b,c,d){const R=6371,r=x=>x*Math.PI/180;const h=Math.sin(r(c-a)/2)**2+Math.cos(r(a))*Math.cos(r(c))*Math.sin(r(d-b)/2)**2;return 2*R*Math.asin(Math.sqrt(h));}
+function fmtHM(ms){if(ms==null)return"—";ms=((ms%DAY)+DAY)%DAY;const s=Math.floor(ms/1000);return pad(Math.floor(s/3600))+":"+pad(Math.floor(s%3600/60));}
+function nowWIBms(){const d=new Date();const utc=d.getTime()+d.getTimezoneOffset()*60000;const wib=new Date(utc+7*3600000);return((wib.getHours()*3600+wib.getMinutes()*60+wib.getSeconds())*1000+wib.getMilliseconds());}
+function normCode(s){return(s||"").toUpperCase().replace(/[^A-Z0-9]/g,"");}
+async function decodeB64(b64){const bin=atob(b64);const bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));return JSON.parse(await new Response(stream).text());}
+
+const map=L.map("map",{zoomControl:false,renderer:L.canvas({padding:.5})}).setView([-2.5,118],5);
+L.control.zoom({position:"bottomright"}).addTo(map);
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:18,attribution:"© OpenStreetMap"}).addTo(map);
+const dotRenderer=L.canvas({padding:.5});
+
+const LAYERS={train:true,ship:false,plane:true};
+let detailKind=null,detailRef=null,routeLine=null,selRouteLayer=L.layerGroup().addTo(map);
+function closeDetail(){ $("detail").classList.remove("open"); detailKind=null; detailRef=null; if(routeLine){map.removeLayer(routeLine);routeLine=null;} selRouteLayer.clearLayers(); }
+function openDetail(html){ const d=$("detail"); d.innerHTML=`<div class="handle"></div><button class="close" onclick="closeDetail()">✕</button>`+html; d.classList.add("open"); if(window.innerWidth<=900) setTimeout(()=>map.panBy([0,-Math.round(map.getSize().y*0.24)],{animate:true}),350); }
+function kv(k,v){return `<div class="kv"><span>${k}</span><b>${v}</b></div>`;}
+
+/* ================= KERETA (SEPOOR) ================= */
+const TYPE_META={krl:{label:"KRL / LRT",color:"#4D96FF"},intercity:{label:"Antarkota",color:"#FF6B6B"},local:{label:"Lokal",color:"#2FBF71"},freight:{label:"Barang",color:"#FF9F45"},whoosh:{label:"Whoosh",color:"#B983FF"},kirim_rangkaian:{label:"Kirim Rangkaian",color:"#9AA0A6"},istimewa:{label:"Istimewa",color:"#FF8FAB"},unknown:{label:"Lainnya",color:"#141414"}};
+const typeColor=t=>(TYPE_META[t]||TYPE_META.unknown).color;
+let TRAINS=[],ROUTES={},STATIONS=[],KOM={pasar:[],mineral:[],pelabuhan:[],labels:{}};
+let trainMarkers=new Map(),liveGPS=new Map(),trainLayer=L.layerGroup().addTo(map);
+let simMode="now",simMs=nowWIBms(),selTrain=-1,trainActive=[];
+async function loadTrainData(){
+  const raw=await decodeB64(DATA_B64);
+  try{KOM=await decodeB64(KOM_B64);}catch(e){}
+  ROUTES=raw.routes;STATIONS=raw.stations;
+  TRAINS=raw.trains.map(t=>({cd:t[0],name:t[1],type:t[2]||"unknown",rel:t[3],dep:t[4],arr:t[5],overnight:!!t[6],
+    paths:t[7].map(p=>({cd:p[0],nm:p[1],lat:p[2],lng:p[3],arr:p[4],dep:p[5],rid:p[6],pass:!!p[7]}))}));
+  for(const tr of TRAINS){
+    tr.segs=[];
+    for(let i=0;i<tr.paths.length-1;i++){
+      const a=tr.paths[i],b=tr.paths[i+1];
+      let pts=null;
+      if(b.rid!=null&&ROUTES[b.rid])pts=ROUTES[b.rid].map(c=>[c[1],c[0]]);
+      if(!pts||pts.length<2)pts=[[a.lat,a.lng],[b.lat,b.lng]];
+      const cum=[0];
+      for(let j=1;j<pts.length;j++)cum.push(cum[j-1]+Math.hypot(pts[j][0]-pts[j-1][0],pts[j][1]-pts[j-1][1]));
+      tr.segs.push({pts,cum,total:cum[cum.length-1]||1e-9,from:a,to:b});
+    }
+  }
+  $("nStation").textContent=STATIONS.length.toLocaleString("id-ID");
+}
+function posAt(tr,t){
+  const P=tr.paths;if(!P.length)return null;
+  let tt=t;if(tr.overnight&&tt<tr.dep)tt+=DAY;
+  if(tt<tr.dep)return{lat:P[0].lat,lng:P[0].lng,state:"before",segIdx:-1};
+  if(tr.arr!=null&&tt>tr.arr){const L=P[P.length-1];return{lat:L.lat,lng:L.lng,state:"after",segIdx:P.length-1};}
+  for(let i=0;i<P.length;i++){
+    const p=P[i];
+    if(p.arr!=null&&p.dep!=null&&tt>=p.arr&&tt<=p.dep&&i>0)return{lat:p.lat,lng:p.lng,state:"dwell",segIdx:i};
+    if(i<P.length-1){
+      const n=P[i+1],d0=(p.dep!=null?p.dep:p.arr),a1=n.arr;
+      if(d0!=null&&a1!=null&&tt>=d0&&tt<=a1){
+        const seg=tr.segs[i],f=a1>d0?(tt-d0)/(a1-d0):0,target=f*seg.total;
+        let j=1;while(j<seg.cum.length-1&&seg.cum[j]<target)j++;
+        const span=(seg.cum[j]-seg.cum[j-1])||1e-9,g=(target-seg.cum[j-1])/span;
+        return{lat:seg.pts[j-1][0]+(seg.pts[j][0]-seg.pts[j-1][0])*g,lng:seg.pts[j-1][1]+(seg.pts[j][1]-seg.pts[j-1][1])*g,state:"run",segIdx:i};
+      }
+    }
+  }
+  const L=P[P.length-1];return{lat:L.lat,lng:L.lng,state:"after",segIdx:P.length-1};
+}
+function trainStyle(tr,isLive,isSel){
+  const z=map.getZoom(),base=z<=7?4.5:(z<=9?6:7.5);
+  return{radius:isSel?base+3.5:(isLive?base+2:base),color:isLive?"#FFFFFF":"#141414",weight:isLive?3:2,fillColor:typeColor(tr.type),fillOpacity:1};
+}
+function refreshTrains(){
+  if(!LAYERS.train)return;
+  const seen=new Set();trainActive=[];let live=0;
+  for(let i=0;i<TRAINS.length;i++){
+    const tr=TRAINS[i],p=posAt(tr,simMs);
+    if(!p||(p.state!=="run"&&p.state!=="dwell"))continue;
+    let lat=p.lat,lng=p.lng,isLive=false;
+    const lg=liveGPS.get(normCode(tr.cd));
+    if(lg&&(Date.now()-lg.ts)<5*60000){lat=lg.lat;lng=lg.lng;isLive=true;live++;}
+    seen.add(i);trainActive.push({i,p,isLive,lat,lng});
+    let m=trainMarkers.get(i);
+    if(!m){m=L.circleMarker([lat,lng],trainStyle(tr,isLive,i===selTrain));m.on("click",()=>showTrain(i));trainMarkers.set(i,m);m.addTo(trainLayer);}
+    else{m.setLatLng([lat,lng]);m.setStyle(trainStyle(tr,isLive,i===selTrain));}
+  }
+  for(const[i,m]of trainMarkers)if(!seen.has(i)){trainLayer.removeLayer(m);trainMarkers.delete(i);}
+  $("stTrain").textContent=trainActive.length.toLocaleString("id-ID");
+  $("nTrain").textContent=trainActive.length.toLocaleString("id-ID");
+  $("gpsChip").textContent=live?`LIVE (${live} kereta)`:"simulasi jadwal";
+  $("simClock").textContent=fmtHM(simMs)+" WIB";
+  if(detailKind==="train"&&detailRef!=null)showTrain(detailRef,true);
+}
+let wsTries=0;
+function connectWS(){
+  try{
+    const ws=new WebSocket("wss://realtime.168railway.com/ws/trains?v=2");
+    ws.onopen=()=>{wsTries=0;setInterval(()=>{try{ws.send(JSON.stringify({type:"ping",data:{}}));}catch(e){}},30000);};
+    ws.onmessage=ev=>{try{
+      const msg=JSON.parse(ev.data);
+      const list=Array.isArray(msg.data)?msg.data:((msg.data&&msg.data.trains)||[]);
+      for(const t of list){
+        const num=t.trainNumber||t.trainId||t.train_number,pos=t.averagePosition||t.position;
+        if(!num||!pos||pos.lat==null||pos.lng==null)continue;
+        liveGPS.set(normCode(num),{lat:pos.lat,lng:pos.lng,speed:t.averageSpeed,ts:Date.now()});
+      }
+    }catch(e){}};
+    ws.onerror=()=>{try{ws.close();}catch(e){}};
+    ws.onclose=()=>{if(wsTries<3){wsTries++;setTimeout(connectWS,4000*wsTries);}};
+  }catch(e){}
+}
+function showTrain(i,keep){
+  const tr=TRAINS[i];if(!tr)return;
+  selTrain=i;detailKind="train";detailRef=i;
+  const p=posAt(tr,simMs),lg=liveGPS.get(normCode(tr.cd)),isLive=lg&&(Date.now()-lg.ts)<5*60000;
+  selRouteLayer.clearLayers();
+  const allPts=[];for(const seg of tr.segs)for(const pt of seg.pts)allPts.push(pt);
+  if(allPts.length){L.polyline(allPts,{color:"#141414",weight:8,opacity:.9}).addTo(selRouteLayer);L.polyline(allPts,{color:typeColor(tr.type),weight:4}).addTo(selRouteLayer);}
+  for(const s of tr.paths)L.circleMarker([s.lat,s.lng],{radius:4.5,color:"#141414",weight:2,fillColor:"#fff",fillOpacity:1}).bindTooltip(`${s.cd} · ${s.nm}`,{direction:"top"}).addTo(selRouteLayer);
+  let status="—";
+  if(p){if(p.state==="dwell")status="Berhenti di "+tr.paths[p.segIdx].nm;else if(p.state==="run")status="Menuju "+tr.paths[p.segIdx+1].nm+" · tiba "+fmtHM(tr.paths[p.segIdx+1].arr);else if(p.state==="before")status="Belum berangkat · "+fmtHM(tr.dep);else status="Sudah tiba";}
+  const sched=tr.paths.map((s,idx)=>{
+    const nowCls=p&&((p.state==="dwell"&&p.segIdx===idx)||(p.state==="run"&&p.segIdx+1===idx))?"now":"";
+    return `<tr class="${nowCls}"><td>${s.cd}</td><td>${s.nm}${s.pass?" (lewat)":""}</td><td>${fmtHM(s.arr)}</td><td>${fmtHM(s.dep)}</td></tr>`;
+  }).join("");
+  openDetail(`<h2>🚂 ${tr.name}</h2>
+    <div style="margin:4px 0"><span class="badge">${tr.cd}</span> <span class="badge">${(TYPE_META[tr.type]||TYPE_META.unknown).label}</span> ${isLive?'<span class="badge live">LIVE GPS</span>':''}</div>
+    ${kv("Relasi",tr.rel||"—")}${kv("Status",status)}
+    ${isLive&&lg.speed!=null?kv("Kecepatan (GPS)",Math.round(lg.speed)+" km/j"):""}
+    ${kv("Berangkat",fmtHM(tr.dep))}${kv("Tiba",fmtHM(tr.arr))}
+    <table class="sched"><tr><th>Kode</th><th>Stasiun</th><th>Tiba</th><th>Berangkat</th></tr>${sched}</table>`);
+  if(!keep){const m=trainMarkers.get(i);if(m)map.flyTo(m.getLatLng(),Math.max(map.getZoom(),9));else if(allPts.length)map.fitBounds(L.latLngBounds(allPts),{padding:[30,30]});}
+}
+function setSimMode(m){
+  simMode=m;
+  $("btnNow").classList.toggle("on",m==="now");
+  $("btnPlay").classList.toggle("on",m==="play");
+  $("btnPlay").textContent=m==="play"?"⏸ Jeda":"▶ Putar";
+  if(m==="now"){simMs=nowWIBms();$("scrub").value=Math.floor(simMs/60000);}
+  refreshTrains();
+}
+$("scrub").addEventListener("input",e=>{simMode="scrub";$("btnNow").classList.remove("on");$("btnPlay").classList.remove("on");$("btnPlay").textContent="▶ Putar";simMs=(+e.target.value)*60000;refreshTrains();});
+$("btnNow").onclick=()=>setSimMode("now");
+$("btnPlay").onclick=()=>setSimMode(simMode==="play"?"scrub":"play");
+setInterval(()=>{if(simMode==="now")simMs=nowWIBms();else if(simMode==="play"){simMs=(simMs+60000)%DAY;$("scrub").value=Math.floor(simMs/60000);}if(LAYERS.train)refreshTrains();},2000);
+
+/* ================= KAPAL (SEGARA) ================= */
+const SHIP_TYPES=[{k:'cargo',label:'Kargo',color:'#4D96FF'},{k:'tanker',label:'Tanker',color:'#00B8A9'},{k:'passenger',label:'Penumpang',color:'#FF6B6B'},{k:'fishing',label:'Nelayan',color:'#2FBF71'},{k:'tug',label:'Tunda & Khusus',color:'#FF9F45'},{k:'hsc',label:'Kapal Cepat',color:'#B983FF'},{k:'pleasure',label:'Pesiar',color:'#FF8FAB'},{k:'other',label:'Lainnya',color:'#9AA0A6'},{k:'unknown',label:'Tidak Diketahui',color:'#141414'}];
+const shipColor=k=>(SHIP_TYPES.find(t=>t.k===k)||SHIP_TYPES[8]).color;
+const shipLabel=k=>(SHIP_TYPES.find(t=>t.k===k)||SHIP_TYPES[8]).label;
+let ships=[],shipMarkers=new Map(),shipLayer=L.layerGroup(),shipFilter="all",shipTimer=null;
+function shipSVG(cog,color,sz){return `<svg width="${sz}" height="${sz}" viewBox="0 0 24 24" style="transform:rotate(${cog||0}deg)"><path d="M12 1 L20 21 L12 16.5 L4 21 Z" fill="${color}" stroke="#111" stroke-width="1.2"/></svg>`;}
+async function loadShips(){
+  if(!LAYERS.ship)return;
+  const b=map.getBounds();
+  try{
+    const r=await fetch(`/api/ships?bbox=${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()}&z=${map.getZoom()}`);
+    const d=await r.json();ships=d.ships||[];
+    $("stShip").textContent=(d.total??ships.length).toLocaleString("id-ID");
+    $("nShip").textContent=ships.length.toLocaleString("id-ID");
+    renderShips();renderList();
+  }catch(e){}
+}
+function renderShips(){
+  const vis=ships.filter(s=>shipFilter==="all"||s.type===shipFilter);
+  const seen=new Set();const z=map.getZoom(),sz=z<=6?16:(z<=8?20:24),cap=800;
+  vis.forEach((s,i)=>{
+    const key=s.mmsi||s.name+"|"+s.lat.toFixed(3);seen.add(key);
+    let m=shipMarkers.get(key);
+    if(i<cap&&(s.sog||0)>=0.5){
+      const hit=Math.max(sz+12,36);
+      const icon=L.divIcon({className:"ship-ico",html:shipSVG(s.cog,shipColor(s.type),sz),iconSize:[hit,hit],iconAnchor:[hit/2,hit/2]});
+      if(m&&m._isDot){shipLayer.removeLayer(m);m=null;}
+      if(m){m.setLatLng([s.lat,s.lon]);m.setIcon(icon);}
+      else{m=L.marker([s.lat,s.lon],{icon});m.on("click",()=>showShip(key));shipMarkers.set(key,m);m.addTo(shipLayer);}
+    }else{
+      if(m&&!m._isDot){shipLayer.removeLayer(m);m=null;}
+      if(m)m.setLatLng([s.lat,s.lon]);
+      else{m=L.circleMarker([s.lat,s.lon],{renderer:dotRenderer,radius:4,color:"#141414",weight:1,fillColor:shipColor(s.type),fillOpacity:.9});m._isDot=true;m.on("click",()=>showShip(key));shipMarkers.set(key,m);m.addTo(shipLayer);}
+    }
+  });
+  for(const[k,m]of shipMarkers)if(!seen.has(k)){shipLayer.removeLayer(m);shipMarkers.delete(k);}
+  $("shipFilterBtns").innerHTML=[{k:'all',label:'Semua',color:'#111'},...SHIP_TYPES].map(t=>{
+    const n=t.k==='all'?ships.length:ships.filter(s=>s.type===t.k).length;
+    return `<button class="fbtn ${shipFilter===t.k?'on':''}" data-sf="${t.k}"><span class="dot" style="background:${t.color}"></span>${t.label} <span class="n">${n}</span></button>`;
+  }).join("");
+  document.querySelectorAll("[data-sf]").forEach(b=>b.onclick=()=>{shipFilter=b.dataset.sf;renderShips();renderList();});
+}
+function showShip(key,keep){
+  const s=ships.find(x=>(x.mmsi||x.name+"|"+x.lat.toFixed(3))===key);if(!s)return;
+  detailKind="ship";detailRef=key;
+  openDetail(`<h2>🚢 ${s.name||"Tanpa Nama"}</h2>
+    <div style="margin:4px 0"><span class="badge" style="background:${shipColor(s.type)}">${shipLabel(s.type)}</span> ${s.pelni?'<span class="badge live">PELNI</span>':''}</div>
+    ${kv("MMSI",s.mmsi||"—")}${kv("Bendera",s.flag||"—")}
+    ${kv("Kecepatan",s.sog!=null?Number(s.sog).toFixed(1)+" knot":"—")}
+    ${kv("Arah",s.cog!=null?Math.round(s.cog)+"°":"—")}
+    ${kv("Tujuan",s.dest||"—")}${s.eta?kv("ETA",s.eta):""}
+    ${s.route?kv("Rute PELNI",s.route):""}${s.status?kv("Status",s.status):""}
+    ${kv("Panjang",s.length?s.length+" m":"—")}${kv("Sumber",(s.sources||[]).join(", ")||"—")}`);
+  if(!keep)map.flyTo([s.lat,s.lon],Math.max(map.getZoom(),8));
+}
+
+/* ================= PESAWAT (ANGKASA) ================= */
+let planes=[],planeMarkers=new Map(),planeLayer=L.layerGroup().addTo(map),planeFilter="all",planeTimer=null,followPlane=null;
+const HELI=/^(H|EC|AS3|AS5|AW|BK|MD5|R22|R44|R66|B06|B47|B50|B52|UH|CH|MI)/;
+function planeCat(p){if(p.on_ground)return"ground";if(HELI.test(p.type||""))return"heli";if(p.flight||p.airline)return"commercial";return"general";}
+const PLANE_FILTERS=[["all","Semua"],["commercial","Komersial"],["general","Umum & Pribadi"],["heli","Helikopter"],["ground","Di Darat"]];
+function planeColor(p){if(p.on_ground)return"#999";const a=p.alt_ft||0;if(a<10000)return"#9BE15D";if(a<25000)return"#4ECDC4";return"#FFD02F";}
+function planeSVG(track,color,sz){return `<svg width="${sz}" height="${sz}" viewBox="0 0 24 24" style="transform:rotate(${track||0}deg)"><path d="M12 1 L14.5 9 L22 13 L22 15.5 L14.5 13.5 L14.5 19 L17 21 L17 22.5 L12 21.5 L7 22.5 L7 21 L9.5 19 L9.5 13.5 L2 15.5 L2 13 L9.5 9 Z" fill="${color}" stroke="#111" stroke-width="1"/></svg>`;}
+function extrapolate(p,nowMs){
+  if(p.on_ground||!p.gs_kt||p.track==null||!p.ts)return[p.lat,p.lon];
+  let dt=(nowMs/1000)-p.ts;if(dt<0)dt=0;if(dt>60)dt=60;
+  const dist=p.gs_kt*0.514444*dt,tr=p.track*Math.PI/180;
+  return[p.lat+dist*Math.cos(tr)/111320,p.lon+dist*Math.sin(tr)/(111320*Math.cos(p.lat*Math.PI/180))];
+}
+async function loadPlanes(){
+  if(!LAYERS.plane)return;
+  const b=map.getBounds();
+  try{
+    const r=await fetch(`/api/planes?bbox=${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()}`);
+    const d=await r.json();planes=d.planes||[];
+    $("stPlane").textContent=(d.total??planes.length).toLocaleString("id-ID");
+    $("nPlane").textContent=planes.length.toLocaleString("id-ID");
+    renderPlanes();renderList();
+    if(detailKind==="plane"&&detailRef)showPlane(detailRef,true);
+  }catch(e){}
+}
+function renderPlanes(){
+  const vis=planes.filter(p=>planeFilter==="all"||planeCat(p)===planeFilter);
+  const seen=new Set();const z=map.getZoom(),sz=z<=6?18:(z<=8?22:26),cap=600,now=Date.now();
+  vis.forEach((p,i)=>{
+    seen.add(p.hex);const pos=extrapolate(p,now);
+    let m=planeMarkers.get(p.hex);
+    if(i<cap){
+      const hit=Math.max(sz+14,38);
+      const icon=L.divIcon({className:"plane-ico",html:planeSVG(p.track,planeColor(p),sz),iconSize:[hit,hit],iconAnchor:[hit/2,hit/2]});
+      if(m&&m._isDot){planeLayer.removeLayer(m);m=null;}
+      if(m){m.setLatLng(pos);m.setIcon(icon);}
+      else{m=L.marker(pos,{icon});m.on("click",()=>showPlane(p.hex));planeMarkers.set(p.hex,m);m.addTo(planeLayer);}
+    }else{
+      if(m&&!m._isDot){planeLayer.removeLayer(m);m=null;}
+      if(m)m.setLatLng(pos);
+      else{m=L.circleMarker(pos,{renderer:dotRenderer,radius:3,color:"#111",weight:1,fillColor:planeColor(p),fillOpacity:.9});m._isDot=true;m.on("click",()=>showPlane(p.hex));planeMarkers.set(p.hex,m);m.addTo(planeLayer);}
+    }
+  });
+  for(const[h,m]of planeMarkers)if(!seen.has(h)){planeLayer.removeLayer(m);planeMarkers.delete(h);}
+  $("planeFilterBtns").innerHTML=PLANE_FILTERS.map(([k,label])=>{
+    const n=k==="all"?planes.length:planes.filter(p=>planeCat(p)===k).length;
+    return `<button class="fbtn ${planeFilter===k?'on':''}" data-pf="${k}">${label} <span class="n">${n}</span></button>`;
+  }).join("");
+  document.querySelectorAll("[data-pf]").forEach(b=>b.onclick=()=>{planeFilter=b.dataset.pf;renderPlanes();renderList();});
+}
+setInterval(()=>{
+  if(!LAYERS.plane)return;
+  const now=Date.now();
+  for(const p of planes){const m=planeMarkers.get(p.hex);if(m)m.setLatLng(extrapolate(p,now));}
+  if(followPlane){const fp=planes.find(x=>x.hex===followPlane);if(fp)map.panTo(extrapolate(fp,now),{animate:false});}
+},1000);
+let AIRPORTS=[];
+const apByIata=c=>AIRPORTS.find(a=>a.iata===c);
+function showPlane(hex,keep){
+  const p=planes.find(x=>x.hex===hex);if(!p)return;
+  detailKind="plane";detailRef=hex;
+  if(routeLine){map.removeLayer(routeLine);routeLine=null;}
+  let progHtml="";const ao=apByIata(p.origin),ad=apByIata(p.dest);
+  if(ao&&ad){
+    routeLine=L.layerGroup([L.polyline([[ao.lat,ao.lon],[ad.lat,ad.lon]],{color:"#111",weight:2,dashArray:"6 6",opacity:.55}),L.polyline([[ao.lat,ao.lon],[p.lat,p.lon]],{color:"#0a6c66",weight:3})]).addTo(map);
+    const total=distKm(ao.lat,ao.lon,ad.lat,ad.lon),done=distKm(ao.lat,ao.lon,p.lat,p.lon);
+    const pct=Math.max(0,Math.min(100,Math.round(done/total*100))),sisa=Math.max(0,Math.round(distKm(p.lat,p.lon,ad.lat,ad.lon)));
+    progHtml=`<div class="prog"><i style="width:${pct}%"></i></div><small style="font-weight:700">Sudah ${pct}% perjalanan · sisa ±${sisa.toLocaleString("id-ID")} km ke ${p.dest}</small>`;
+  }
+  const vr=p.vrate_fpm||0,vrTxt=p.on_ground?"di darat":(vr>100?`Naik ↑ ${Math.round(vr).toLocaleString("id-ID")} ft/mnt`:(vr<-100?`Turun ↓ ${Math.round(-vr).toLocaleString("id-ID")} ft/mnt`:"Datar"));
+  const following=followPlane===hex;
+  openDetail(`<h2>✈️ ${p.flight||p.callsign||p.hex.toUpperCase()}</h2>
+    ${p.origin||p.dest?`<div style="font-size:18px;font-weight:800;margin:6px 0">${p.origin||"?"} → ${p.dest||"?"}</div>`:""}
+    ${progHtml}
+    ${kv("Callsign",p.callsign||"—")}${kv("Registrasi",p.reg||"—")}${kv("Tipe",p.type||"—")}${kv("Maskapai",p.airline||"—")}
+    ${kv("Ketinggian",p.on_ground?"di darat":Math.round(p.alt_ft||0).toLocaleString("id-ID")+" ft")}
+    ${kv("Kecepatan",Math.round(p.gs_kt||0)+" kt")}${kv("Arah",p.track!=null?Math.round(p.track)+"°":"—")}
+    ${kv("Vertikal",vrTxt)}${kv("Squawk",p.squawk||"—")}${kv("ICAO24",p.hex.toUpperCase())}
+    ${kv("Sumber",(p.sources||[p.source]).join(", "))}
+    <div style="margin-top:8px"><button class="${following?'on2':''}" onclick="toggleFollowPlane('${p.hex}')">${following?"■ Berhenti Mengikuti":"▶ Ikuti Pesawat Ini"}</button></div>`);
+  if(!keep){const m=planeMarkers.get(hex);if(m)map.flyTo(m.getLatLng(),Math.max(map.getZoom(),8));}
+}
+function toggleFollowPlane(hex){followPlane=(followPlane===hex)?null:hex;if(followPlane){const p=planes.find(x=>x.hex===hex);if(p)map.flyTo([p.lat,p.lon],Math.max(map.getZoom(),8));}showPlane(hex,true);}
+
+/* ================= KOMODITAS ================= */
+const POLY_LAYERS=[
+ {key:"sawit",label:"Sawit",color:"#2FBF71",minZoom:10,total:"212.250",url:"https://geoportal.pertanian.go.id/arcgis/rest/services/Hosted/IGT_Sawit_2023/FeatureServer/0/query",fields:"status,mutasi,umur,wadmkk,wadmpr",
+  info:p=>({t:`Sawit — ${p.wadmkk||"—"}`,s:p.wadmpr||"",rows:[["Status",p.status||"—"],["Mutasi",p.mutasi||"—"],["Umur",p.umur||"—"]]})},
+ {key:"pitti",label:"PITTI Perkebunan",color:"#00B8A9",minZoom:9,total:"14.281",url:"https://kspservices.big.go.id/satupeta/rest/services/PUBLIK/PERENCANAAN_RUANG/MapServer/99/query",fields:"wadmpr,wadmkk,skema,tipologi,luas_pitti,dsr_hukum",
+  info:p=>({t:`PITTI — ${p.wadmkk||"—"}`,s:p.wadmpr||"",rows:[["Skema",p.skema||"—"],["Tipologi",p.tipologi||"—"],["Luas",p.luas_pitti!=null?Number(p.luas_pitti).toLocaleString("id-ID")+" ha":"—"],["Dasar Hukum",p.dsr_hukum||"—"]]})},
+ {key:"iup",label:"IUP Tambang",color:"#FF9F45",minZoom:8,total:"4.608",url:"https://kspservices.big.go.id/satupeta/rest/services/PUBLIK/PERIZINAN_DAN_PERTANAHAN/MapServer/4/query",fields:"nmoprt,commdt,prov,kab,tiptmb,status",
+  info:p=>({t:p.nmoprt||"IUP Tambang",s:`${p.kab||""}, ${p.prov||""}`,rows:[["Komoditas",p.commdt||"—"],["Jenis",p.tiptmb||"—"],["Status",p.status||"—"]]})},
+ {key:"budidaya",label:"Perikanan Budidaya",color:"#4D96FF",minZoom:10,total:"48.307",url:"https://kspservices.big.go.id/satupeta/rest/services/PUBLIK/SUMBER_DAYA_ALAM_DAN_LINGKUNGAN/MapServer/51/query",fields:"tipeair,provinsi,kabupaten,kecamatan",
+  info:p=>({t:`Budidaya — ${p.kabupaten||"—"}`,s:p.provinsi||"",rows:[["Tipe air",p.tipeair||"—"],["Kecamatan",p.kecamatan||"—"]]})},
+ {key:"sawah",label:"Lahan Baku Sawah",color:"#FFCF3F",minZoom:12,total:"1.242.551",url:"https://kspservices.big.go.id/satupeta/rest/services/PUBLIK/SUMBER_DAYA_ALAM_DAN_LINGKUNGAN/MapServer/36/query",fields:"wadmpr,wadmkk,luas_polyg",
+  info:p=>({t:`Sawah — ${p.wadmkk||"—"}`,s:p.wadmpr||"",rows:[["Luas",p.luas_polyg!=null?Number(p.luas_polyg).toFixed(2):"—"]]})},
+];
+const polyState={};for(const c of POLY_LAYERS)polyState[c.key]={on:false,group:L.layerGroup(),abort:null};
+const POINT_META={pasar:{label:"Pasar & Harga",color:"#FF6B6B"},mineral:{label:"Mineral Logam",color:"#B983FF"},pelabuhan:{label:"Pelabuhan Perikanan",color:"#FF8FAB"}};
+const pointState={pasar:{on:false,group:L.layerGroup(),built:false},mineral:{on:false,group:L.layerGroup(),built:false},pelabuhan:{on:false,group:L.layerGroup(),built:false}};
+function fmtRp(n){return"Rp"+Number(n).toLocaleString("id-ID");}
+function buildPointLayer(key){
+  const st=pointState[key];if(st.built)return;st.built=true;
+  if(key==="pasar")for(const p of KOM.pasar){
+    const rows=Object.entries(p[5]||{}).map(([k,v])=>kv(KOM.labels[k]||k,`${fmtRp(v[0])}/kg (${v[1]})`)).join("");
+    L.circleMarker([p[1],p[2]],{renderer:dotRenderer,radius:6,color:"#141414",weight:2,fillColor:POINT_META.pasar.color,fillOpacity:1})
+     .on("click",()=>{detailKind="pasar";openDetail(`<h2>🧺 ${p[0]}</h2>${kv("Wilayah",`${p[4]}, ${p[3]}`)}${rows||kv("Harga","belum tersedia")}${kv("Sumber","WFP via HDX")}`);}).addTo(st.group);
+  }
+  if(key==="mineral")for(const m of KOM.mineral){
+    L.circleMarker([m[0],m[1]],{renderer:dotRenderer,radius:4,color:"#141414",weight:1.5,fillColor:POINT_META.mineral.color,fillOpacity:1})
+     .on("click",()=>{detailKind="mineral";openDetail(`<h2>⛏ ${m[2]}</h2>${kv("Jenis",m[3]||"—")}${kv("Wilayah",m[4]||"—")}${kv("Sumber","BIG Satu Peta")}`);}).addTo(st.group);
+  }
+  if(key==="pelabuhan")for(const p of KOM.pelabuhan){
+    L.circleMarker([p[0],p[1]],{renderer:dotRenderer,radius:5,color:"#141414",weight:2,fillColor:POINT_META.pelabuhan.color,fillOpacity:1})
+     .on("click",()=>{detailKind="pelabuhan";openDetail(`<h2>⚓ ${p[2]}</h2>${kv("Wilayah",p[3]||"—")}${kv("Status",p[4]||"—")}${kv("Pengelola",p[5]||"—")}${kv("Sumber","BIG Satu Peta")}`);}).addTo(st.group);
+  }
+}
+async function refreshPoly(){
+  for(const cfg of POLY_LAYERS){
+    const st=polyState[cfg.key];
+    if(!st.on){st.group.clearLayers();continue;}
+    if(map.getZoom()<cfg.minZoom){st.group.clearLayers();continue;}
+    if(st.abort)st.abort.abort();
+    st.abort=new AbortController();
+    const b=map.getBounds();
+    const params=new URLSearchParams({where:"1=1",geometry:`${b.getWest()},${b.getSouth()},${b.getEast()},${b.getNorth()}`,geometryType:"esriGeometryEnvelope",inSR:"4326",spatialRel:"esriSpatialRelIntersects",outFields:cfg.fields,returnGeometry:"true",outSR:"4326",f:"geojson",resultRecordCount:"1000"});
+    try{
+      const r=await fetch(cfg.url+"?"+params,{signal:st.abort.signal});
+      const gj=await r.json();if(gj.error)throw new Error(gj.error.message||"query gagal");
+      st.group.clearLayers();
+      L.geoJSON(gj,{style:{color:cfg.color,weight:1.5,fillColor:cfg.color,fillOpacity:.35},
+        onEachFeature:(f,layer)=>{layer.on("click",()=>{const info=cfg.info(f.properties||{});detailKind="poly";openDetail(`<h2><span class="dot" style="display:inline-block;width:12px;height:12px;border:2px solid #111;background:${cfg.color}"></span> ${info.t}</h2>${info.s?`<div style="font-size:13px;font-weight:700">${info.s}</div>`:""}${kv("Layer",cfg.label)}${kv("Total nasional",cfg.total)}${info.rows.map(([k,v])=>kv(k,v)).join("")}`);});}
+      }).addTo(st.group);
+    }catch(e){if(e.name!=="AbortError")console.warn(cfg.key,e);}
+  }
+  const blocked=POLY_LAYERS.filter(c=>polyState[c.key].on&&map.getZoom()<c.minZoom);
+  $("polyHint").textContent=blocked.length?`Perbesar peta untuk memuat: ${blocked.map(c=>c.label).join(", ")}.`:"Poligon dimuat per area peta yang terlihat. Perbesar peta untuk memuat.";
+  const zh=$("zoomHint");
+  if(blocked.length){
+    const target=Math.max(...blocked.map(c=>c.minZoom));
+    zh.style.display="block";
+    zh.textContent=`${blocked.map(c=>c.label).join(", ")} belum tampil — ketuk untuk perbesar`;
+    zh.onclick=()=>map.flyTo(map.getCenter(),target);
+  }else zh.style.display="none";
+}
+function renderKomBtns(){
+  $("polyBtns").innerHTML=POLY_LAYERS.map(c=>`<button class="fbtn ${polyState[c.key].on?'on':''}" data-poly="${c.key}" aria-pressed="${polyState[c.key].on}"><span class="dot" style="background:${c.color}"></span>${c.label} <span class="n">${c.total}</span></button>`).join("");
+  document.querySelectorAll("[data-poly]").forEach(b=>b.onclick=()=>{const st=polyState[b.dataset.poly];st.on=!st.on;if(st.on)st.group.addTo(map);else map.removeLayer(st.group);renderKomBtns();refreshPoly();});
+  $("pointBtns").innerHTML=Object.entries(POINT_META).map(([k,m])=>`<button class="fbtn ${pointState[k].on?'on':''}" data-pt="${k}" aria-pressed="${pointState[k].on}"><span class="dot" style="background:${m.color}"></span>${m.label} <span class="n">${(KOM[k]||[]).length.toLocaleString("id-ID")}</span></button>`).join("");
+  document.querySelectorAll("[data-pt]").forEach(b=>b.onclick=()=>{const st=pointState[b.dataset.pt];st.on=!st.on;if(st.on){buildPointLayer(b.dataset.pt);st.group.addTo(map);}else map.removeLayer(st.group);renderKomBtns();});
+}
+
+/* ================= TEMPAT ================= */
+let stationLayer=L.layerGroup(),portLayer=L.layerGroup(),airportLayer=L.layerGroup(),PORTS=[];
+function buildStations(){
+  stationLayer.clearLayers();
+  for(const s of STATIONS){
+    L.circleMarker([s[2],s[3]],{renderer:dotRenderer,radius:3.5,color:"#141414",weight:1.5,fillColor:"#fff",fillOpacity:1})
+     .on("click",()=>{detailKind="station";openDetail(`<h2>🚉 ${s[1]}</h2>${kv("Kode stasiun",s[0]||"—")}${kv("Koordinat",`${s[2]}, ${s[3]}`)}`);}).addTo(stationLayer);
+  }
+}
+async function loadPorts(){
+  try{const r=await fetch("/api/ports");const d=await r.json();PORTS=d.ports||[];$("nPort").textContent=PORTS.length.toLocaleString("id-ID");
+    portLayer.clearLayers();
+    for(const p of PORTS)L.circleMarker([p.lat,p.lon],{renderer:dotRenderer,radius:4,color:"#141414",weight:1.5,fillColor:"#FFD02F",fillOpacity:1})
+      .on("click",()=>{detailKind="port";openDetail(`<h2>⚓ ${p.name}</h2>${kv("Koordinat",`${p.lat}, ${p.lon}`)}${kv("Sumber","BMKG")}`);}).addTo(portLayer);
+  }catch(e){}
+}
+async function loadAirports(){
+  try{const r=await fetch("/api/airports");const d=await r.json();AIRPORTS=d.airports||[];$("nAirport").textContent=AIRPORTS.length.toLocaleString("id-ID");
+    airportLayer.clearLayers();
+    for(const a of AIRPORTS)L.circleMarker([a.lat,a.lon],{renderer:dotRenderer,radius:a.type==="large_airport"?5:3,color:"#141414",weight:1.5,fillColor:"#fff",fillOpacity:1})
+      .on("click",()=>{detailKind="airport";openDetail(`<h2>🛫 ${a.iata||a.icao}</h2>${kv("Nama",a.name)}${kv("Kota",a.city||"—")}${kv("ICAO",a.icao||"—")}`);}).addTo(airportLayer);
+  }catch(e){}
+}
+
+/* ================= DAFTAR & PENCARIAN ================= */
+function renderList(){
+  const c=map.getCenter();let html="";
+  if(LAYERS.train){
+    const items=trainActive.slice(0,25);
+    html+=`<h3 style="font-size:12px;margin:4px 0">🚂 Kereta berjalan (${trainActive.length})</h3>`+items.map(a=>{const tr=TRAINS[a.i];return `<div class="item" data-kind="train" data-ref="${a.i}"><b>${tr.name}</b> ${a.isLive?'<span class="badge live">LIVE GPS</span>':''}<small>${tr.cd} · ${tr.rel||""}</small></div>`;}).join("");
+  }
+  if(LAYERS.ship){
+    const items=ships.filter(s=>shipFilter==="all"||s.type===shipFilter).slice(0,25);
+    html+=`<h3 style="font-size:12px;margin:8px 0 4px">🚢 Kapal di area (${ships.length})</h3>`+items.map(s=>`<div class="item" data-kind="ship" data-ref="${s.mmsi||s.name+"|"+s.lat.toFixed(3)}"><b>${s.name||"Tanpa Nama"}</b> <span class="badge" style="background:${shipColor(s.type)}">${shipLabel(s.type)}</span><small>${s.sog!=null?Number(s.sog).toFixed(1)+" knot":""} ${s.dest?"· ke "+s.dest:""}</small></div>`).join("");
+  }
+  if(LAYERS.plane){
+    const items=planes.filter(p=>planeFilter==="all"||planeCat(p)===planeFilter).sort((a,b)=>distKm(c.lat,c.lng,a.lat,a.lon)-distKm(c.lat,c.lng,b.lat,b.lon)).slice(0,25);
+    html+=`<h3 style="font-size:12px;margin:8px 0 4px">✈️ Pesawat di area (${planes.length})</h3>`+items.map(p=>`<div class="item" data-kind="plane" data-ref="${p.hex}"><b>${p.flight||p.callsign||p.hex.toUpperCase()}</b> ${p.type?`<span class="badge">${p.type}</span>`:""}<small>${p.origin||p.dest?`${p.origin||"?"} → ${p.dest||"?"} · `:""}${p.on_ground?"di darat":Math.round(p.alt_ft||0).toLocaleString("id-ID")+" ft"}</small></div>`).join("");
+  }
+  $("list").innerHTML=html||"<small>Nyalakan layer transportasi untuk melihat daftar.</small>";
+  document.querySelectorAll(".item").forEach(el=>el.onclick=()=>{
+    const k=el.dataset.kind,ref=el.dataset.ref;
+    if(k==="train")showTrain(+ref);else if(k==="ship")showShip(ref);else if(k==="plane")showPlane(ref);
+    if(window.innerWidth<=900)closeSide();
+  });
+  const anyVisible=trainActive.length+ships.length+planes.length;
+  $("emptyHint").style.display=(LAYERS.train||LAYERS.ship||LAYERS.plane)&&anyVisible===0?"block":"none";
+}
+function doSearch(){
+  const q=$("q").value.trim().toUpperCase();
+  if(!q){$("searchRes").innerHTML="";return;}
+  const res=[];
+  TRAINS.forEach((tr,i)=>{if((tr.cd+" "+tr.name+" "+(tr.rel||"")).toUpperCase().includes(q))res.push({k:"train",ref:i,t:`🚂 ${tr.name}`,s:`${tr.cd} · ${tr.rel||""}`});});
+  ships.forEach(s=>{if(((s.name||"")+" "+(s.mmsi||"")).toUpperCase().includes(q))res.push({k:"ship",ref:s.mmsi||s.name+"|"+s.lat.toFixed(3),t:`🚢 ${s.name||"Tanpa Nama"}`,s:shipLabel(s.type)});});
+  planes.forEach(p=>{if([p.callsign,p.flight,p.reg,p.type].some(v=>(v||"").toUpperCase().includes(q)))res.push({k:"plane",ref:p.hex,t:`✈️ ${p.flight||p.callsign||p.hex.toUpperCase()}`,s:`${p.origin||""} → ${p.dest||""}`});});
+  STATIONS.forEach(s=>{if((s[0]+" "+s[1]).toUpperCase().includes(q))res.push({k:"station",ref:s,t:`🚉 ${s[1]}`,s:s[0]});});
+  PORTS.forEach(p=>{if((p.name||"").toUpperCase().includes(q))res.push({k:"port",ref:p,t:`⚓ ${p.name}`,s:"Pelabuhan BMKG"});});
+  AIRPORTS.forEach(a=>{if(((a.iata||"")+" "+a.icao+" "+a.name+" "+a.city).toUpperCase().includes(q))res.push({k:"airport",ref:a,t:`🛫 ${a.iata||a.icao} — ${a.name}`,s:a.city});});
+  KOM.pasar.forEach(p=>{if((p[0]+" "+p[3]+" "+p[4]).toUpperCase().includes(q))res.push({k:"pasar",ref:p,t:`🧺 ${p[0]}`,s:`Pasar · ${p[4]}, ${p[3]}`});});
+  $("searchRes").innerHTML=res.slice(0,30).map((r,i)=>`<div class="item" data-sr="${i}"><b>${r.t}</b><small>${r.s||""}</small></div>`).join("")||"<small>Tidak ditemukan.</small>";
+  document.querySelectorAll("[data-sr]").forEach(el=>el.onclick=()=>{
+    const r=res[+el.dataset.sr];
+    if(r.k==="train"){if(!LAYERS.train)toggleLayer("train");showTrain(r.ref);}
+    else if(r.k==="ship"){if(!LAYERS.ship)toggleLayer("ship");showShip(r.ref);}
+    else if(r.k==="plane"){if(!LAYERS.plane)toggleLayer("plane");showPlane(r.ref);}
+    else if(r.k==="station"){map.flyTo([r.ref[2],r.ref[3]],11);detailKind="station";openDetail(`<h2>🚉 ${r.ref[1]}</h2>${kv("Kode stasiun",r.ref[0]||"—")}`);}
+    else if(r.k==="port"){map.flyTo([r.ref.lat,r.ref.lon],10);detailKind="port";openDetail(`<h2>⚓ ${r.ref.name}</h2>${kv("Sumber","BMKG")}`);}
+    else if(r.k==="airport"){map.flyTo([r.ref.lat,r.ref.lon],10);detailKind="airport";openDetail(`<h2>🛫 ${r.ref.iata||r.ref.icao}</h2>${kv("Nama",r.ref.name)}${kv("Kota",r.ref.city||"—")}`);}
+    else if(r.k==="pasar"){const p=r.ref;map.flyTo([p[1],p[2]],11);const rows=Object.entries(p[5]||{}).map(([k,v])=>kv(KOM.labels[k]||k,`${fmtRp(v[0])}/kg (${v[1]})`)).join("");detailKind="pasar";openDetail(`<h2>🧺 ${p[0]}</h2>${kv("Wilayah",`${p[4]}, ${p[3]}`)}${rows||kv("Harga","belum tersedia")}${kv("Sumber","WFP via HDX")}`);}
+    if(window.innerWidth<=900)closeSide();
+  });
+}
+$("q").addEventListener("input",doSearch);
+
+/* ================= LAYER TOGGLES & INIT ================= */
+function renderLegend(){
+  let h="";
+  if(LAYERS.train)h+=`<h4>🚂 Jenis kereta</h4>`+Object.values(TYPE_META).map(m=>`<div><i style="background:${m.color}"></i>${m.label}</div>`).join("");
+  if(LAYERS.ship)h+=`<h4>🚢 Jenis kapal</h4>`+SHIP_TYPES.map(t=>`<div><i style="background:${t.color}"></i>${t.label}</div>`).join("");
+  if(LAYERS.plane)h+=`<h4>✈️ Ketinggian pesawat</h4><div><i style="background:#FFD02F"></i>Jelajah tinggi (&gt;25rb ft)</div><div><i style="background:#4ECDC4"></i>Menengah (10–25rb ft)</div><div><i style="background:#9BE15D"></i>Rendah (&lt;10rb ft)</div><div><i style="background:#999"></i>Di darat</div>`;
+  $("legend").innerHTML=h;
+  $("legend").style.display=h?"block":"none";
+}
+function toggleLayer(k){
+  LAYERS[k]=!LAYERS[k];
+  const btn={train:$("tglTrain"),ship:$("tglShip"),plane:$("tglPlane")}[k];
+  btn.classList.toggle("on",LAYERS[k]);btn.setAttribute("aria-pressed",LAYERS[k]);
+  if(k==="train"){$("trainCtl").style.display=LAYERS.train?"block":"none";if(LAYERS.train){trainLayer.addTo(map);refreshTrains();}else{map.removeLayer(trainLayer);$("stTrain").textContent="–";}}
+  if(k==="ship"){$("shipFilters").style.display=LAYERS.ship?"block":"none";if(LAYERS.ship){shipLayer.addTo(map);$("stShip").textContent="…";loadShips();shipTimer=setInterval(loadShips,60000);}else{map.removeLayer(shipLayer);clearInterval(shipTimer);$("stShip").textContent="–";ships=[];}}
+  if(k==="plane"){$("planeFilters").style.display=LAYERS.plane?"block":"none";if(LAYERS.plane){planeLayer.addTo(map);$("stPlane").textContent="…";loadPlanes();planeTimer=setInterval(loadPlanes,15000);}else{map.removeLayer(planeLayer);clearInterval(planeTimer);$("stPlane").textContent="–";planes=[];}}
+  renderLegend();
+  renderList();
+}
+$("tglTrain").onclick=()=>toggleLayer("train");
+$("tglShip").onclick=()=>toggleLayer("ship");
+$("tglPlane").onclick=()=>toggleLayer("plane");
+function togglePlace(btn,layer,buildFn){
+  const on=btn.classList.toggle("on");btn.setAttribute("aria-pressed",on);
+  if(on){if(buildFn)buildFn();layer.addTo(map);}else map.removeLayer(layer);
+}
+$("tglStation").onclick=function(){togglePlace(this,stationLayer,buildStations);};
+$("tglPort").onclick=function(){togglePlace(this,portLayer,null);};
+$("tglAirport").onclick=function(){togglePlace(this,airportLayer,null);};
+$("btnID").onclick=()=>map.setView([-2.5,118],5);
+$("btnLoc").onclick=()=>map.locate({setView:true,maxZoom:10});
+$("btnRefresh").onclick=()=>{refreshTrains();loadShips();loadPlanes();refreshPoly();};
+function openSide(){$("side").classList.add("open");$("backdrop").classList.add("on");$("side").scrollTop=0;$("hintBar").style.display="none";}
+function closeSide(){$("side").classList.remove("open");$("backdrop").classList.remove("on");}
+$("menuBtn").onclick=openSide;$("closeSide").onclick=closeSide;$("backdrop").onclick=closeSide;
+$("komAllOn").onclick=()=>{for(const c of POLY_LAYERS){polyState[c.key].on=true;polyState[c.key].group.addTo(map);}for(const k in pointState){pointState[k].on=true;buildPointLayer(k);pointState[k].group.addTo(map);}renderKomBtns();refreshPoly();};
+$("komAllOff").onclick=()=>{for(const c of POLY_LAYERS){polyState[c.key].on=false;map.removeLayer(polyState[c.key].group);}for(const k in pointState){pointState[k].on=false;map.removeLayer(pointState[k].group);}renderKomBtns();refreshPoly();};
+map.on("zoomend",()=>{$("zoomChip").textContent="Zoom "+map.getZoom();refreshPoly();});
+/* geser ke bawah untuk menutup panel detail (mobile) */
+(function(){
+  const d=$("detail");let startY=null;
+  d.addEventListener("touchstart",e=>{startY=e.touches[0].clientY;},{passive:true});
+  d.addEventListener("touchmove",e=>{if(startY==null)return;const dy=e.touches[0].clientY-startY;if(dy>70&&d.scrollTop<=0){closeDetail();startY=null;}},{passive:true});
+  d.addEventListener("touchend",()=>{startY=null;});
+})();
+document.addEventListener("keydown",e=>{if(e.key==="Escape"){closeDetail();closeSide();}});
+window.addEventListener("resize",()=>map.invalidateSize());
+if(!sessionStorage.getItem("nusantara-hint")){$("hintBar").style.display="block";setTimeout(()=>{$("hintBar").style.display="none";},9000);}
+$("hintOk").onclick=()=>{$("hintBar").style.display="none";sessionStorage.setItem("nusantara-hint","1");};
+let moveDeb;map.on("moveend",()=>{clearTimeout(moveDeb);moveDeb=setTimeout(()=>{loadShips();loadPlanes();refreshPoly();renderList();},700);});
+(async()=>{
+  await loadTrainData();
+  renderKomBtns();
+  renderLegend();
+  connectWS();
+  refreshTrains();
+  loadPorts();loadAirports();
+  loadPlanes();planeTimer=setInterval(loadPlanes,15000);
+  $("liveChip").textContent="LIVE "+new Date().toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"});
+  setInterval(()=>{$("liveChip").textContent="LIVE "+new Date().toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"});},30000);
+  renderList();
+})();
+</script>
+</body>
+</html>
