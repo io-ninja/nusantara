@@ -84,10 +84,12 @@ Dataset dibaca dari folder data lokal SEPOOR/KOMODITAS (tidak ada di repo). `ind
 hasil build ikut di-commit supaya halaman bisa disajikan apa adanya — **halaman yang
 jalan tetap single file**.
 
-Jalankan `index.html` secara statis, dengan `/api/ships` + `/api/ports` diteruskan ke
-proxy SEGARA dan `/api/planes` + `/api/airports` ke proxy ANGKASA (lihat
-`default.conf`). Kereta dan titik komoditas bekerja penuh dari payload ter-embed;
-poligon komoditas butuh internet ke layanan ArcGIS.
+Jalankan `index.html` secara statis, dengan semua `/api/*` diteruskan ke proxy
+NUSANTARA sendiri (`proxy/proxy.py`, port 8094 — lihat `default.conf`). Kereta dan
+titik komoditas bekerja penuh dari payload ter-embed; poligon komoditas butuh
+internet ke layanan ArcGIS. **Satu repo, satu kesatuan:** frontend + backend
+(proxy) + konfigurasi nginx semuanya ada di repo ini — NUSANTARA tidak bergantung
+pada repo atau proxy SEPOOR/SEGARA/ANGKASA/KOMODITAS.
 
 ## Nambah fitur / layer baru
 Gampang — tiap layer punya pola yang sama (toggle → ambil data → gambar marker →

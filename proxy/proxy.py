@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""NUSANTARA proxy (standalone): kapal + pesawat untuk nusantara.i-o.my.id.
+
+Salinan mandiri dari logika proxy SEGARA (MarineTraffic + Open Waters + PELNI +
+BMKG) dan ANGKASA (Flightradar24 + OpenSky + adsb.fi + adsb.lol + OurAirports),
+digabung dalam satu proses supaya NUSANTARA tidak bergantung pada proxy SEGARA
+(:8092) maupun ANGKASA (:8093). Perubahan di proxy asal TIDAK otomatis masuk ke
+sini — sinkronkan manual bila perlu. Pemakaian pribadi."""
+import json, math, time, threading, urllib.request, urllib.parse, http.cookiejar, re
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+
+UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+MT_REF = "https://www.marinetraffic.com/en/ais/home/centerx:116.0/centery:-6.7/zoom:6"
+MT_HEADERS = {
+    "User-Agent": UA,
+    "Accept": "application/json, text/javascript, */*; q=0.01",
+    "X-Requested-With": "XMLHttpRequest",
+    "Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Site": "same-origin",
+    "Referer": MT_REF,
+}
+TYPE_MAP = {  # SHIPTYPE MarineTraffic -> (kategori, label)
+    "0": ("unknown", "Tidak Diketahui"), "1": ("other", "Lainnya"),
+    "2": ("fishing", "Nelayan"), "3": ("tug", "Tunda & Khusus"),
+    "4": ("hsc", "Kapal Cepat"), "6": ("passenger", "Penumpang"),
+    "7": ("cargo", "Kargo"), "8": ("tanker", "Tanker"), "9": ("pleasure", "Pesiar"),
+}
+
+cache = {}
+cache_lock = threading.Lock()
+def cached(key, ttl, fn):
+    now = time.time()
+    with cache_lock:
+        hit = cache.get(key)
+        if hit and now - hit[0] < ttl:
+            return hit[1]
+    val = fn()
+    with cache_lock:
+        cache[key] = (now, val)
+    return val
+
+# ---------- MarineTraffic ----------
+mt_jar = http.cookiejar.CookieJar()
+mt_opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(mt_jar))
+mt_lock = threading.Lock()
+mt_warmed = [0.0]
+
+def mt_warm():
+    if time.time() - mt_warmed[0] < 600:
+        return
+    try:
+        req = urllib.request.Request(MT_REF, headers={"User-Agent": UA})
+        mt_opener.open(req, timeout=20).read()
+        mt_warmed[0] = time.time()
+    except Exception:
+        pass
+
+def mt_fetch_tile(z, x, y):
+    def go():
+        with mt_lock:
+            mt_warm()
+            url = f"https://www.marinetraffic.com/getData/get_data_json_4/z:{z}/X:{x}/Y:{y}/station:0"
+            req = urllib.request.Request(url, headers=MT_HEADERS)
+            try:
+                raw = mt_opener.open(req, timeout=25).read().decode("utf-8", "ignore")
+                d = json.loads(raw)
+                return d.get("data", {}).get("rows", []) or []
+            except Exception:
+                mt_warmed[0] = 0.0
+                return []
+    return cached(f"mt:{z}:{x}:{y}", 45, go)
+
+def tile_xy(lat, lon, z):
+    """Grid data MarineTraffic pada zoom z = slippy zoom z-1."""
+    n = 2 ** max(z - 1, 0)
+    x = int((lon + 180) / 360 * n)
+    latr = math.radians(max(min(lat, 85), -85))
+    y = int((1 - math.log(math.tan(latr) + 1 / math.cos(latr)) / math.pi) / 2 * n)
+    return max(0, min(x, n - 1)), max(0, min(y, n - 1))
+
+def mt_ships(bbox, zoom):
+    latmin, lonmin, latmax, lonmax = bbox
+    z = max(4, min(int(zoom), 12))
+    while True:
+        x0, y1 = tile_xy(latmin, lonmin, z)
+        x1, y0 = tile_xy(latmax, lonmax, z)
+        tiles = [(x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)]
+        if len(tiles) <= 20 or z <= 3:
+            break
+        z -= 1
+    ships = {}
+    for (x, y) in tiles:
+        for r in mt_fetch_tile(z, x, y):
+            try:
+                lat, lon = float(r["LAT"]), float(r["LON"])
+            except Exception:
+                continue
+            if not (latmin - 0.5 <= lat <= latmax + 0.5 and lonmin - 0.5 <= lon <= lonmax + 0.5):
+                continue
+            sid = str(r.get("SHIP_ID") or f"{r.get('SHIPNAME')}:{lat}:{lon}")
+            cat, label = TYPE_MAP.get(str(r.get("SHIPTYPE")), ("unknown", "Tidak Diketahui"))
+            def num(v, div=1):
+                try: return float(v) / div
+                except Exception: return None
+            ships[sid] = {
+                "id": "mt:" + sid, "name": (r.get("SHIPNAME") or "").strip() or "(tanpa nama)",
+                "lat": lat, "lon": lon, "sog": num(r.get("SPEED"), 10), "cog": num(r.get("COURSE")),
+                "heading": num(r.get("HEADING")), "type": cat, "typeLabel": label,
+                "flag": r.get("FLAG"), "dest": (r.get("DESTINATION") or "").strip() or None,
+                "length": num(r.get("LENGTH")), "width": num(r.get("WIDTH")), "dwt": num(r.get("DWT")),
+                "elapsedMin": num(r.get("ELAPSED")), "mmsi": None, "sources": ["MarineTraffic"],
+            }
+    return ships
+
+# ---------- Open Waters AIS ----------
+def ow_fetch_chunk(bbox):
+    def go():
+        latmin, lonmin, latmax, lonmax = bbox
+        url = "https://ais.openwaters.io/v1/vessels?" + urllib.parse.urlencode({"bbox": f"{latmin},{lonmin},{latmax},{lonmax}"})
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            d = json.loads(urllib.request.urlopen(req, timeout=25).read().decode("utf-8", "ignore"))
+            return d.get("features", []) or []
+        except Exception:
+            return []
+    return cached(f"ow:{bbox}", 45, go)
+
+def ow_ships(bbox):
+    latmin, lonmin, latmax, lonmax = bbox
+    # batas anon 100 derajat persegi: pecah per <=8x8 derajat
+    chunks = []
+    la = latmin
+    while la < latmax:
+        lo = lonmin
+        while lo < lonmax:
+            chunks.append((la, lo, min(la + 8, latmax), min(lo + 8, lonmax)))
+            lo += 8
+        la += 8
+    ships = {}
+    for c in chunks[:12]:
+        for f in ow_fetch_chunk(c):
+            p = f.get("properties", {}) or {}
+            coords = (f.get("geometry", {}) or {}).get("coordinates") or [None, None]
+            if coords[0] is None or not p.get("mmsi"):
+                continue
+            mmsi = str(p["mmsi"])
+            seen = p.get("seen")
+            elapsed = None
+            if seen:
+                try:
+                    t = time.strptime(seen, "%Y-%m-%dT%H:%M:%SZ")
+                    elapsed = max(0, (time.time() - time.mktime(t) - time.timezone) / 60)
+                except Exception:
+                    pass
+            ships[mmsi] = {
+                "id": "ow:" + mmsi, "name": (p.get("name") or "").strip() or "(tanpa nama)",
+                "lat": coords[1], "lon": coords[0], "sog": p.get("sog"), "cog": p.get("cog"),
+                "heading": p.get("heading"), "type": "unknown", "typeLabel": "Tidak Diketahui",
+                "flag": p.get("flag"), "dest": (p.get("destination") or "").strip() or None,
+                "length": p.get("length"), "width": p.get("width"), "dwt": None,
+                "elapsedMin": elapsed, "mmsi": mmsi, "sources": ["Open Waters AIS"],
+                "callsign": p.get("callsign"), "draught": p.get("draught"),
+            }
+    return ships
+
+# ---------- PELNI (jadwalkapal.id) ----------
+def pelni_ships():
+    def go():
+        try:
+            req = urllib.request.Request("https://jadwalkapal.id/api/live/", headers={"User-Agent": UA})
+            data = json.loads(urllib.request.urlopen(req, timeout=25).read().decode("utf-8", "ignore"))
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+    raw = cached("pelni", 120, go)
+    ships = {}
+    for p in raw:
+        if p.get("lat") is None or not p.get("mmsi"):
+            continue
+        mmsi = str(p["mmsi"])
+        ships[mmsi] = {
+            "id": "pelni:" + mmsi, "name": "KM " + (p.get("name") or "").strip(),
+            "lat": p["lat"], "lon": p["lon"], "sog": p.get("sog"), "cog": p.get("cog"),
+            "heading": None, "type": "passenger", "typeLabel": "Penumpang (PELNI)",
+            "flag": "ID", "dest": None, "length": None, "width": None, "dwt": None,
+            "elapsedMin": (p.get("ais_age_seconds") or 0) / 60 if p.get("ais_age_seconds") else p.get("age_min"),
+            "mmsi": mmsi, "sources": ["PELNI (jadwalkapal.id)"],
+            "pelni": {"status": p.get("status"), "detail": p.get("detail"), "fresh": p.get("ais_fresh"),
+                      "track": (p.get("track") or {}).get("points")},
+        }
+    return ships
+
+# ---------- BMKG ports ----------
+def ports():
+    def go():
+        try:
+            url = "https://dataweb.bmkg.go.id/maritim/fisp/multi-api/wilpro_wport_en-id.json"
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            d = json.loads(urllib.request.urlopen(req, timeout=40).read().decode("utf-8", "ignore"))
+            out = []
+            for f in d.get("features", []):
+                g = f.get("geometry", {}) or {}
+                if g.get("type") != "Point":
+                    continue
+                c = g.get("coordinates") or [None, None]
+                if c[0] is None:
+                    continue
+                props = f.get("properties", {}) or {}
+                name = props.get("name") or props.get("Name") or props.get("nama") or props.get("NAME") or "Pelabuhan"
+                if isinstance(name, dict):
+                    name = name.get("id") or name.get("en") or "Pelabuhan"
+                out.append({"name": str(name), "lat": c[1], "lon": c[0]})
+            return out
+        except Exception:
+            return []
+    return cached("ports", 86400, go)
+
+# ---------- Merge / dedupe ----------
+def norm_name(n):
+    n = (n or "").upper()
+    n = re.sub(r"^(KM|MV|MT|TB|KLM|KMN|SV|PSV|MV\.|KM\.)[\s.\-]*", "", n)
+    return re.sub(r"[^A-Z0-9]", "", n)
+
+def dist_km(a, b):
+    R = 6371
+    dlat = math.radians(b["lat"] - a["lat"]); dlon = math.radians(b["lon"] - a["lon"])
+    h = math.sin(dlat/2)**2 + math.cos(math.radians(a["lat"])) * math.cos(math.radians(b["lat"])) * math.sin(dlon/2)**2
+    return 2 * R * math.asin(math.sqrt(h))
+
+def merge_ships(bbox, zoom):
+    mt = mt_ships(bbox, zoom)
+    ow = ow_ships(bbox)
+    pelni = pelni_ships()
+    by_name = {}
+    for s in mt.values():
+        by_name.setdefault(norm_name(s["name"]), []).append(s)
+    def find_match(ship, max_km):
+        for cand in by_name.get(norm_name(ship["name"]), []):
+            if dist_km(ship, cand) <= max_km:
+                return cand
+        return None
+    merged = dict(mt)
+    for mmsi, s in ow.items():
+        m = find_match(s, 3)
+        if m:
+            m["mmsi"] = mmsi
+            m["sources"] = list(dict.fromkeys(m["sources"] + s["sources"]))
+            if (s.get("elapsedMin") is not None and (m.get("elapsedMin") is None or s["elapsedMin"] < m["elapsedMin"])):
+                m["lat"], m["lon"], m["elapsedMin"] = s["lat"], s["lon"], s["elapsedMin"]
+                if s.get("sog") is not None: m["sog"] = s["sog"]
+                if s.get("cog") is not None: m["cog"] = s["cog"]
+        else:
+            merged[s["id"]] = s
+            by_name.setdefault(norm_name(s["name"]), []).append(s)
+    latmin, lonmin, latmax, lonmax = bbox
+    by_mmsi = {s["mmsi"]: s for s in merged.values() if s.get("mmsi")}
+    for mmsi, s in pelni.items():
+        if not (latmin - 1 <= s["lat"] <= latmax + 1 and lonmin - 1 <= s["lon"] <= lonmax + 1):
+            continue
+        m = by_mmsi.get(mmsi) or find_match(s, 25)
+        if m:
+            m["mmsi"] = mmsi
+            m["pelni"] = s["pelni"]
+            m["type"] = "passenger"; m["typeLabel"] = "Penumpang (PELNI)"
+            m["sources"] = list(dict.fromkeys(m["sources"] + s["sources"]))
+        else:
+            merged[s["id"]] = s
+    ships = list(merged.values())
+    ships.sort(key=lambda s: (s.get("elapsedMin") is None, s.get("elapsedMin") or 0))
+    total = len(ships)
+    truncated = total > 3000
+    if truncated:
+        pelni_ships_out = [s for s in ships if "pelni" in s]
+        rest = [s for s in ships if "pelni" not in s][:3000 - len(pelni_ships_out)]
+        ships = pelni_ships_out + rest
+    return {
+        "ships": ships, "total": total, "truncated": truncated,
+        "sources": {"MarineTraffic": len(mt), "Open Waters AIS": len(ow), "PELNI": len(pelni)},
+        "ts": int(time.time()),
+    }
+
+# ---------- Pesawat (dari ANGKASA) ----------
+UA_PLANE = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+FR24 = "https://data-cloud.flightradar24.com/zones/fcgi/feed.js"
+OSKY = "https://opensky-network.org/api/states/all"
+ADSBFI = "https://opendata.adsb.fi/api/v3/lat/{lat}/lon/{lon}/dist/250"
+ADSBLOL = "https://api.adsb.lol/v2/lat/{lat}/lon/{lon}/dist/250"
+AIRPORTS_CSV = "https://davidmegginson.github.io/ourairports-data/airports.csv"
+
+plane_cache = {}  # key -> (ts, data)
+
+def pfetch(url, headers=None, ttl=30, timeout=20):
+    now = time.time()
+    if url in plane_cache and now - plane_cache[url][0] < ttl:
+        return plane_cache[url][1]
+    req = urllib.request.Request(url, headers=headers or {"User-Agent": UA_PLANE})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = r.read()
+    except Exception:
+        return plane_cache.get(url, (0, None))[1]
+    plane_cache[url] = (now, data)
+    return data
+
+def pjfetch(url, headers=None, ttl=30):
+    raw = pfetch(url, headers, ttl)
+    if not raw: return None
+    try: return json.loads(raw)
+    except Exception: return None
+
+def fr24(bbox):
+    n, s, w, e = bbox
+    url = (f"{FR24}?bounds={n},{s},{w},{e}&faa=1&satellite=1&mlat=1&flarm=1&adsb=1"
+           f"&gnd=1&air=1&vehicles=0&estimated=1&maxage=14400&gliders=1&stats=0&ems=1")
+    d = pjfetch(url, {"User-Agent": UA_PLANE, "Referer": "https://www.flightradar24.com/"}, ttl=10)
+    out = []
+    if not isinstance(d, dict): return out
+    for k, v in d.items():
+        if k in ("full_count", "version", "stats") or not isinstance(v, list) or len(v) < 19: continue
+        out.append({
+            "hex": str(v[0]).lower(), "lat": v[1], "lon": v[2], "track": v[3],
+            "alt_ft": v[4], "gs_kt": v[5], "squawk": v[6] or "", "type": v[8] or "",
+            "reg": v[9] or "", "ts": v[10], "origin": v[11] or "", "dest": v[12] or "",
+            "flight": v[13] or "", "on_ground": bool(v[14]), "vrate_fpm": v[15] or 0,
+            "callsign": (v[16] or "").strip(), "airline": v[18] or "", "source": "Flightradar24",
+        })
+    return out
+
+def opensky(bbox):
+    n, s, w, e = bbox
+    url = f"{OSKY}?lamin={s}&lomin={w}&lamax={n}&lomax={e}"
+    d = pjfetch(url, ttl=900)  # anonymous: 400 kredit/hari, bbox besar = 4 kredit
+    out = []
+    if not d: return out
+    for x in (d.get("states") or []):
+        if x[5] is None or x[6] is None: continue
+        alt_m = x[13] if x[13] is not None else x[7]
+        out.append({
+            "hex": str(x[0]).lower(), "lat": x[6], "lon": x[5],
+            "track": x[10], "alt_ft": round(alt_m * 3.28084) if alt_m is not None else None,
+            "gs_kt": round(x[9] * 1.94384, 1) if x[9] is not None else None,
+            "squawk": x[14] or "", "type": "", "reg": "", "ts": x[4] or x[3],
+            "origin": "", "dest": "", "flight": "", "on_ground": bool(x[8]),
+            "vrate_fpm": round(x[11] * 196.85) if x[11] is not None else 0,
+            "callsign": (x[1] or "").strip(), "airline": "", "source": "OpenSky",
+        })
+    return out
+
+def readsb_grid(base, bbox, source, ttl):
+    n, s, w, e = bbox
+    pts = []
+    lat = s + 1.75
+    while lat < n:
+        lon = w + 1.75
+        while lon < e:
+            pts.append((round(lat, 2), round(lon, 2)))
+            lon += 3.5
+        lat += 3.5
+    if not pts: pts = [(round((n+s)/2, 2), round((w+e)/2, 2))]
+    if len(pts) > 16: return []
+    out = []
+    for la, lo in pts:
+        d = pjfetch(base.format(lat=la, lon=lo), ttl=ttl)
+        if not d: continue
+        for a in (d.get("ac") or []):
+            if a.get("lat") is None or a.get("lon") is None: continue
+            alt = a.get("alt_baro")
+            out.append({
+                "hex": str(a.get("hex", "")).lower(), "lat": a["lat"], "lon": a["lon"],
+                "track": a.get("track"), "alt_ft": alt if isinstance(alt, (int, float)) else 0,
+                "gs_kt": a.get("gs"), "squawk": a.get("squawk") or "", "type": a.get("t") or "",
+                "reg": a.get("r") or "", "ts": int(time.time() - (a.get("seen_pos") or 0)),
+                "origin": "", "dest": "", "flight": "", "on_ground": alt == "ground",
+                "vrate_fpm": a.get("baro_rate") or 0,
+                "callsign": (a.get("flight") or "").strip(), "airline": "", "source": source,
+            })
+        time.sleep(0.15)
+    return out
+
+def airports():
+    raw = pfetch(AIRPORTS_CSV, ttl=86400, timeout=30)
+    if not raw: return []
+    import csv, io
+    out = []
+    for row in csv.DictReader(io.StringIO(raw.decode("utf-8", "replace"))):
+        if row.get("iso_country") != "ID": continue
+        if row.get("type") not in ("large_airport", "medium_airport"): continue
+        try:
+            out.append({"icao": row["ident"], "iata": row.get("iata_code") or "",
+                        "name": row["name"], "city": row.get("municipality") or "",
+                        "lat": float(row["latitude_deg"]), "lon": float(row["longitude_deg"]),
+                        "type": row["type"]})
+        except Exception: continue
+    return out
+
+def merge_planes(lists):
+    best = {}
+    for lst in lists:
+        for p in lst:
+            h = p["hex"]
+            if not h: continue
+            cur = best.get(h)
+            if cur is None:
+                p["sources"] = [p["source"]]
+                best[h] = p
+            else:
+                if p["source"] not in cur["sources"]: cur["sources"].append(p["source"])
+                # posisi termuda menang; lengkapi field kosong dari yang lain
+                if (p.get("ts") or 0) > (cur.get("ts") or 0):
+                    keep_src = cur["sources"]
+                    for f in ("origin", "dest", "flight", "airline", "reg", "type"):
+                        if not p.get(f) and cur.get(f): p[f] = cur[f]
+                    p["sources"] = keep_src
+                    best[h] = p
+                else:
+                    for f in ("origin", "dest", "flight", "airline", "reg", "type"):
+                        if not cur.get(f) and p.get(f): cur[f] = p[f]
+    return list(best.values())
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+    def send_json(self, obj, code=200):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        q = urllib.parse.parse_qs(u.query)
+        try:
+            if u.path == "/api/ships":
+                bbox = [float(v) for v in q["bbox"][0].split(",")]
+                zoom = float(q.get("z", ["6"])[0])
+                self.send_json(merge_ships(bbox, zoom))
+            elif u.path == "/api/ports":
+                self.send_json({"ports": ports()})
+            elif u.path == "/api/airports":
+                self.send_json({"airports": airports()})
+            elif u.path == "/api/planes":
+                try:
+                    s, w, n, e = [float(x) for x in q["bbox"][0].split(",")]
+                except Exception:
+                    s, w, n, e = -11, 95, 6, 141
+                bbox = (n, s, w, e)
+                lists = [fr24(bbox), opensky(bbox),
+                         readsb_grid(ADSBFI, bbox, "adsb.fi", 45)]
+                if (n - s) <= 14 and (e - w) <= 14:
+                    lists.append(readsb_grid(ADSBLOL, bbox, "adsb.lol", 90))
+                planes = merge_planes(lists)
+                counts = {}
+                for lst, name in zip(lists, ["Flightradar24", "OpenSky", "adsb.fi", "adsb.lol"]):
+                    counts[name] = len(lst)
+                self.send_json({"planes": planes, "total": len(planes),
+                                "sources": counts, "ts": int(time.time())})
+            elif u.path == "/health":
+                self.send_json({"ok": True, "proxy": "nusantara"})
+            else:
+                self.send_json({"error": "not found"}, 404)
+        except Exception as e:
+            self.send_json({"error": str(e)}, 500)
+
+if __name__ == "__main__":
+    ThreadingHTTPServer(("127.0.0.1", 8094), H).serve_forever()

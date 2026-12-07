@@ -11,13 +11,14 @@ NUSANTARA is the unified live map of Indonesia at https://nusantara.i-o.my.id �
 It is a personal, non-public project. The four original apps remain live alongside it.
 
 ## Architecture in one paragraph
-A single static `index.html` (built from `template.html` by `build.py`) embeds the train dataset (3,700 GAPEKA trains, 1,070 route geometries, 995 stations) and the komoditas point datasets (pasar, mineral, pelabuhan) as gzip+base64 payloads. Ships and planes come from two existing server-side proxies on the VPS: nginx reverse-proxies `/api/ships` + `/api/ports` to the SEGARA proxy (127.0.0.1:8092) and `/api/planes` + `/api/airports` to the ANGKASA proxy (127.0.0.1:8093), so the page is same-origin and needs no CORS workarounds. Commodity polygons are queried per viewport from BIG Satu Peta / Kementan ArcGIS REST services at runtime.
+A single static `index.html` (built from `template.html` by `build.py`) embeds the train dataset (3,700 GAPEKA trains, 1,070 route geometries, 995 stations) and the komoditas point datasets (pasar, mineral, pelabuhan) as gzip+base64 payloads. Ships and planes come from NUSANTARA's **own** backend: `proxy/proxy.py` (Python stdlib only, systemd service `nusantara-proxy` on 127.0.0.1:8094) — a standalone copy of the SEGARA + ANGKASA proxy logic — and nginx reverse-proxies all `/api/*` to it, so the page is same-origin and needs no CORS workarounds. NUSANTARA does **not** depend on the SEGARA (:8092) or ANGKASA (:8093) proxies, or on any of the four original apps; they keep running separately with their own proxies. Commodity polygons are queried per viewport from BIG Satu Peta / Kementan ArcGIS REST services at runtime.
 
 ## Files
 - `template.html` — source of truth for the frontend. Edit this, never `index.html`.
 - `build.py` — embeds the two payloads into `template.html`, writes `index.html` (~1.15 MB).
 - `index.html` — build output, deployed as-is.
-- `default.conf` — nginx config (port 8084 + API proxying).
+- `proxy/proxy.py` — NUSANTARA's own backend (ships + planes, stdlib only). Standalone copy of the SEGARA + ANGKASA proxy logic; runs as systemd service `nusantara-proxy` on 127.0.0.1:8094. Changes in the SEGARA/ANGKASA proxies do NOT flow here — sync manually if needed.
+- `default.conf` — nginx config (port 8084 + all `/api/*` → 127.0.0.1:8094).
 - `cf_add_nusantara.js` — Cloudflare Tunnel/DNS helper. Local only, gitignored (contains zone/tunnel IDs).
 
 ## Data sources (per layer) — full endpoint catalog in ARCHITECTURE.md §1–§5
@@ -52,8 +53,11 @@ A single static `index.html` (built from `template.html` by `build.py`) embeds t
 ```bash
 python3 build.py
 # SFTP index.html + default.conf to VPS ~/apps/nusantara/ (overwrite in place)
+# SFTP proxy/proxy.py to VPS ~/apps/nusantara/proxy.py when the backend changed,
+# then: systemctl --user restart nusantara-proxy
 sudo nerdctl restart nusantara
 curl -s https://nusantara.i-o.my.id/ | grep -o "NUSANTARA v[0-9.]*"
+curl -s http://127.0.0.1:8094/health   # {"ok": true, "proxy": "nusantara"}
 ```
 
 ## Layer defaults (performance)

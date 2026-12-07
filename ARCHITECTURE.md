@@ -22,8 +22,10 @@ Browser (single-file Leaflet app, index.html ~1.15 MB)
   ├─ ArcGIS REST (per-viewport) ► BIG Satu Peta + Kementan Geoportal
   │                              (5 layer poligon komoditas — lihat §5)
   └─ same-origin /api/* (nginx reverse-proxy, tidak ada CORS)
-       ├─ /api/ships, /api/ports     → SEGARA proxy  127.0.0.1:8092
-       └─ /api/planes, /api/airports → ANGKASA proxy 127.0.0.1:8093
+       └─ semua /api/* → NUSANTARA proxy  127.0.0.1:8094 (proxy/proxy.py)
+            salinan mandiri dari logika SEGARA + ANGKASA — BUKAN proxy :8092/:8093.
+            NUSANTARA tidak bergantung pada aplikasi lain; SEGARA/ANGKASA tetap
+            jalan sendiri dengan proxy mereka masing-masing.
 ```
 
 Semua API kapal/pesawat dilewatkan proxy Python di VPS (bukan langsung dari browser),
@@ -80,11 +82,11 @@ Repo asal: https://github.com/io-ninja/segara
 ### 2.1 Endpoint yang disajikan nginx (same-origin)
 | Endpoint | Proxy ke | Isi |
 |---|---|---|
-| `GET /api/ships?bbox=S,W,N,E&z=` | SEGARA proxy :8092 | Kapal di viewport, sudah digabung + dedupe |
-| `GET /api/ports` | SEGARA proxy :8092 | 676 pelabuhan BMKG (cache 24 jam) |
-| `GET /health` | SEGARA proxy :8092 | Status proxy |
+| `GET /api/ships?bbox=S,W,N,E&z=` | NUSANTARA proxy :8094 | Kapal di viewport, sudah digabung + dedupe |
+| `GET /api/ports` | NUSANTARA proxy :8094 | 676 pelabuhan BMKG (cache 24 jam) |
+| `GET /health` | NUSANTARA proxy :8094 | Status proxy |
 
-### 2.2 Sumber di dalam proxy SEGARA (`~/apps/segara/proxy.py`)
+### 2.2 Sumber di dalam proxy NUSANTARA (`proxy/proxy.py`, salinan mandiri logika SEGARA)
 | Sumber | Endpoint | Catatan |
 |---|---|---|
 | **MarineTraffic** (utama) | `https://www.marinetraffic.com/getData/get_data_json_4/z:{z}/X:{x}/Y:{y}/station:0` | Endpoint internal peta publik MT (bukan API resmi); butuh header browser + cookie sesi dari kunjungan halaman peta; hanya jalan dari IP VPS. Tile grid: zoom `z` = slippy zoom `z-1`. Field: `SHIPNAME`, `LAT`, `LON`, `SPEED` (×10 knot), `COURSE`, `SHIPTYPE`, `DESTINATION`, `SHIP_ID` (id internal MT, **bukan MMSI**). Cache 45 detik. |
@@ -112,11 +114,11 @@ Repo asal: https://github.com/io-ninja/angkasa
 ### 3.1 Endpoint yang disajikan nginx (same-origin)
 | Endpoint | Proxy ke | Isi |
 |---|---|---|
-| `GET /api/planes?bbox=S,W,N,E` | ANGKASA proxy :8093 | Pesawat di viewport, sudah digabung + dedupe |
-| `GET /api/airports` | ANGKASA proxy :8093 | 82 bandara Indonesia (OurAirports, large+medium, cache 24 jam) |
-| `GET /health` | ANGKASA proxy :8093 | Status proxy |
+| `GET /api/planes?bbox=S,W,N,E` | NUSANTARA proxy :8094 | Pesawat di viewport, sudah digabung + dedupe |
+| `GET /api/airports` | NUSANTARA proxy :8094 | 82 bandara Indonesia (OurAirports, large+medium, cache 24 jam) |
+| `GET /health` | NUSANTARA proxy :8094 | Status proxy |
 
-### 3.2 Sumber di dalam proxy ANGKASA (`~/apps/angkasa/proxy.py`)
+### 3.2 Sumber di dalam proxy NUSANTARA (`proxy/proxy.py`, salinan mandiri logika ANGKASA)
 | Sumber | Endpoint | Catatan |
 |---|---|---|
 | **Flightradar24** (utama) | `https://data-cloud.flightradar24.com/zones/fcgi/feed.js?bounds=N,S,W,E` | Feed publik FR24; butuh header browser (UA + Referer). Rute sudah ter-join. Termasuk MLAT/satelit/estimasi. **Tidak resmi — ToS FR24 §2.3 melarang akses programatik di luar API berbayar; dipakai untuk pemakaian pribadi.** Cache 10 detik. |
@@ -235,9 +237,14 @@ pesawat diurutkan berdasarkan jarak.
 - Container nginx `nusantara` (containerd/nerdctl, `--net host`, restart
   unless-stopped, port **8084**), bind-mount `index.html` + `default.conf`
   (lihat `default.conf` untuk aturan proxy `/api/*`).
+- **Backend sendiri:** `proxy/proxy.py` (Python stdlib saja, tanpa dependensi)
+  berjalan sebagai systemd user service `nusantara-proxy` di **127.0.0.1:8094**,
+  melayani `/api/ships`, `/api/ports`, `/api/planes`, `/api/airports`, `/health`.
+  Isinya salinan mandiri dari logika proxy SEGARA + ANGKASA — NUSANTARA **tidak
+  bergantung** pada proxy SEGARA (:8092) maupun ANGKASA (:8093); kedua aplikasi
+  itu tetap jalan sendiri dengan proxy mereka. **Perubahan di proxy SEGARA/ANGKASA
+  tidak otomatis masuk ke sini** — sinkronkan manual bila perlu.
 - Cloudflare Tunnel "uy" ingress: `nusantara.i-o.my.id → http://localhost:8084`.
-- **Tidak ada kode backend baru:** proxy SEGARA (:8092) dan ANGKASA (:8093) dipakai
-  ulang tanpa perubahan. Satu-satunya backend baru adalah konfigurasi nginx.
 - Deploy: timpa file di tempat (jangan rename — container bind-mount file tunggal
   dan akan terus menyajikan inode lama), lalu `sudo -n nerdctl restart nusantara`,
   lalu verifikasi string versi live (bukan sekadar HTTP 200):
@@ -255,9 +262,9 @@ operasi bedah. Langkah umumnya:
    - *Statis / GeoJSON* (mis. titik cuaca, titik SPBU, poligon baru) → embed seperti
      titik komoditas: tambah payload di `build.py`, decode di `loadTrainData()`-style.
    - *Live API* (mis. gempa BMKG, prakiraan cuaca) → tambah fetch seperti
-     `loadShips()`/`loadPlanes()`. Kalau sumbernya blokir CORS, buat/tambah endpoint
-     di proxy Python yang sudah ada (SEGARA/ANGKASA) atau proxy baru, lalu
-     teruskan lewat `default.conf` sebagai `/api/<baru>`.
+     `loadShips()`/`loadPlanes()`. Kalau sumbernya blokir CORS, tambah endpoint
+     di `proxy/proxy.py` (backend NUSANTARA sendiri) lalu teruskan lewat
+     `default.conf` sebagai `/api/<baru>`.
 2. **Tambah toggle di sidebar** (blok TRANSPORTASI / KOMODITAS / TEMPAT) — satu
    tombol + entri di `LAYERS` + fungsi `toggleLayer`/`togglePlace`.
 3. **Tambah fungsi render** — marker (divIcon SVG / circleMarker / canvas dot),
@@ -285,8 +292,9 @@ dari browser), toggle + marker + legenda — tanpa menyentuh layer lain.
 - **2026-12-05 (v1.1):** header mobile ringkas, tombol tutup drawer sticky,
   legenda kontekstual, chip zoom + ketuk-untuk-perbesar, geser-tutup detail,
   titik kereta ikut zoom, pasar masuk pencarian, komoditas Semua Nyala/Mati.
-- **2026-12-07 (v1.2):** perbaikan legenda — legenda pindah dari kotak melayang
-  ke panel "KETERANGAN WARNA" di dalam sidebar (muncul juga di drawer mobile);
-  `renderLegend()` hanya menampilkan keluarga layer yang menyala (termasuk
-  komoditas + tempat); chip zoom disembunyikan saat panel detail/drawer terbuka.
-  Verifikasi render desktop 1280×800 + mobile 390×844.
+- **2026-12-07 (standalone):** NUSANTARA lepas dari proxy SEGARA (:8092) dan
+  ANGKASA (:8093) — backend sendiri `proxy/proxy.py` di :8094 (salinan mandiri
+  logika kapal + pesawat), service `nusantara-proxy`, `default.conf` dialihkan
+  ke :8094. Verifikasi live: `/api/ships` (KM Gunung Dempo PELNI), `/api/planes`
+  (FR24/OpenSky), `/api/ports`, `/api/airports` — semua lewat :8094. Frontend
+  tidak berubah (tetap v1.2).
