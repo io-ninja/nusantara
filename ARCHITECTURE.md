@@ -1,57 +1,292 @@
 # NUSANTARA — Architecture
 
+Arsitektur sistem peta gabungan NUSANTARA (https://nusantara.i-o.my.id) — satu halaman
+yang menggabungkan empat aplikasi: SEPOOR (kereta), SEGARA (kapal), ANGKASA (pesawat),
+dan KOMODITAS (lapisan komoditas). Dokumen ini adalah peta lengkap **dari mana setiap
+data berasal, lewat endpoint apa, dan bagaimana data itu mengalir** — supaya siapa pun
+(bahkan agent lain) bisa nambah fitur tanpa menebak-nebak.
+
+Repo: https://github.com/io-ninja/nusantara (private)
+Live: https://nusantara.i-o.my.id
+Versi berjalan: NUSANTARA v1.2 (legend fix, 2026-12-07)
+
 ## Overview
 
 ```
-Browser (single-file Leaflet app)
-  ├─ embedded: trains/routes/stations + komoditas points (gzip+base64)
-  ├─ WebSocket → realtime.168railway.com (aggregate train GPS)
-  ├─ ArcGIS REST → BIG Satu Peta + Kementan Geoportal (commodity polygons, per-viewport)
-  └─ same-origin /api/*
-       ├─ /api/ships, /api/ports    → SEGARA proxy  :8092 (MarineTraffic + Open Waters + PELNI + BMKG)
-       └─ /api/planes, /api/airports → ANGKASA proxy :8093 (FR24 + OpenSky + adsb.fi + adsb.lol + OurAirports)
+Browser (single-file Leaflet app, index.html ~1.15 MB)
+  ├─ embedded payloads (gzip+base64, tidak butuh internet)
+  │    ├─ trains/routes/stations (3.700 kereta GAPEKA, 1.070 geometri rute, 995 stasiun)
+  │    └─ komoditas points (pasar 223, mineral 2.509, pelabuhan 538)
+  ├─ WebSocket ──────────────► wss://realtime.168railway.com/ws/trains?v=2
+  │                              (GPS live kereta, agregat per kereta)
+  ├─ ArcGIS REST (per-viewport) ► BIG Satu Peta + Kementan Geoportal
+  │                              (5 layer poligon komoditas — lihat §5)
+  └─ same-origin /api/* (nginx reverse-proxy, tidak ada CORS)
+       ├─ /api/ships, /api/ports     → SEGARA proxy  127.0.0.1:8092
+       └─ /api/planes, /api/airports → ANGKASA proxy 127.0.0.1:8093
 ```
 
-## Frontend modules (inside template.html)
+Semua API kapal/pesawat dilewatkan proxy Python di VPS (bukan langsung dari browser),
+karena sumber-sumber itu memblokir CORS dan/atau butuh cookie sesi. Kereta dan titik
+komoditas bekerja penuh dari payload yang sudah ter-embed; poligon komoditas butuh
+internet ke layanan ArcGIS.
+
+---
+
+## 1. Kereta — port dari SEPOOR (https://sepoor.i-o.my.id)
+
+Repo asal: https://github.com/io-ninja/sepoor
+
+### 1.1 Dataset jadwal (embedded, statis)
+- **Sumber:** dataset GAPEKA 3.700 kereta (16,6 MB JSON mentah) — diambil dari
+  168Railway dengan akun Premium, lalu di-embed ke `index.html` sebagai gzip+base64
+  (`__DATA_B64__`) oleh `build.py`.
+- **Isi:** jadwal tiap kereta (stasiun, jam tiba/berangkat), 1.070 geometri rute
+  (polyline), 995 stasiun.
+- **Simulasi posisi (`posAt(tr, t)`):** sebelum berangkat / berhenti di stasiun /
+  berjalan (interpolasi sepanjang geometri rute) / sudah tiba. Kereta malam yang
+  lewat tengah malam di-wrap ke hari berikutnya.
+- **File mentah (lokal, tidak di repo):** `~/workspace/168railway-scrape/data/`
+  (`gapeka-trains-full.json`, `routes.json`, `stations.json`).
+
+### 1.2 GPS live — WebSocket 168Railway
+- **Endpoint:** `wss://realtime.168railway.com/ws/trains?v=2`
+- **Pesan yang dibaca `connectWS()`:**
+  - `initial_data` — `data.trains` (daftar kereta aktif, **tanpa posisi**).
+  - `train_updates` — `data` = array, tiap item punya `averagePosition` `{lat, lng}`,
+    `averageSpeed`, `trainNumber`. **Ini satu-satunya posisi yang dipakai.**
+- **Aturan privasi (keras):** feed juga membawa field `usernames` per kereta — field
+  itu **tidak pernah dibaca/disimpan**. Hanya `averagePosition` agregat yang dipakai.
+  Posisi GPS menimpa simulasi jadwal hanya bila segar (< 5 menit).
+- **Keepalive:** ping tiap 30 detik; reconnect maks 3×.
+- **Endpoint REST terkait (dipakai saat riset/scrape, bukan oleh halaman):**
+  - `https://realtime.168railway.com/api/stations`
+  - `https://realtime.168railway.com/api/active-train-list`
+  - `https://168railway.com/api/web/simulation/trains`
+  - `https://168railway.com/api/web/simulation/routes`
+  - `https://168railway.com/api/locomotive-assignments/active-for-map`
+  - `https://168railway.com/api/station-schedules/{kode-stasiun}`
+
+### 1.3 Kontrol waktu
+Scrubber 0–1439 menit, tombol "Sekarang", mode putar (1 menit simulasi per 2 detik).
+Detail kereta: tabel jadwal (segmen berjalan di-highlight), garis rute + titik stasiun.
+
+---
+
+## 2. Kapal — klien dari SEGARA (https://segara.i-o.my.id)
+
+Repo asal: https://github.com/io-ninja/segara
+
+### 2.1 Endpoint yang disajikan nginx (same-origin)
+| Endpoint | Proxy ke | Isi |
+|---|---|---|
+| `GET /api/ships?bbox=S,W,N,E&z=` | SEGARA proxy :8092 | Kapal di viewport, sudah digabung + dedupe |
+| `GET /api/ports` | SEGARA proxy :8092 | 676 pelabuhan BMKG (cache 24 jam) |
+| `GET /health` | SEGARA proxy :8092 | Status proxy |
+
+### 2.2 Sumber di dalam proxy SEGARA (`~/apps/segara/proxy.py`)
+| Sumber | Endpoint | Catatan |
+|---|---|---|
+| **MarineTraffic** (utama) | `https://www.marinetraffic.com/getData/get_data_json_4/z:{z}/X:{x}/Y:{y}/station:0` | Endpoint internal peta publik MT (bukan API resmi); butuh header browser + cookie sesi dari kunjungan halaman peta; hanya jalan dari IP VPS. Tile grid: zoom `z` = slippy zoom `z-1`. Field: `SHIPNAME`, `LAT`, `LON`, `SPEED` (×10 knot), `COURSE`, `SHIPTYPE`, `DESTINATION`, `SHIP_ID` (id internal MT, **bukan MMSI**). Cache 45 detik. |
+| **Open Waters AIS** | `https://ais.openwaters.io/v1/vessels` | Bbox dipecah ≤ 8°×8°, maks 12 chunk. Cache 45 detik. |
+| **PELNI** | `https://jadwalkapal.id/api/live/` | ±25 kapal penumpang + rute/jadwal. Cache 120 detik. Dikecualikan dari cap 3.000 kapal per respons. |
+| **Pelabuhan BMKG** | `https://dataweb.bmkg.go.id/maritim/fisp/multi-api/wilpro_wport_en-id.json` | 676 titik pelabuhan. Cache 24 jam. |
+
+### 2.3 Dedupe (di proxy, sebelum dikirim ke browser)
+- MarineTraffic didedupe by `SHIP_ID`; Open Waters by MMSI.
+- Lintas sumber: cocokkan by MMSI dulu, lalu nama ternormalisasi + jarak (Open Waters ≤ 3 km, PELNI ≤ 25 km). Posisi paling segar yang menang.
+- Respons diberi flag `truncated` bila melewati cap 3.000 kapal.
+
+### 2.4 Tampilan
+Panah SVG berputar sesuai COG (maks 800 ikon) + titik canvas di luar itu; 9 filter
+jenis kapal (cargo, tanker, penumpang, fishing, tug, high-speed, pleasure, lain, tak
+dikenal) dengan hitungan per jenis; refresh otomatis 60 detik selama layer menyala;
+detail: nama, MMSI, bendera, SOG/COG, tujuan, rute + status PELNI, sumber data.
+
+---
+
+## 3. Pesawat — klien dari ANGKASA (https://angkasa.i-o.my.id)
+
+Repo asal: https://github.com/io-ninja/angkasa
+
+### 3.1 Endpoint yang disajikan nginx (same-origin)
+| Endpoint | Proxy ke | Isi |
+|---|---|---|
+| `GET /api/planes?bbox=S,W,N,E` | ANGKASA proxy :8093 | Pesawat di viewport, sudah digabung + dedupe |
+| `GET /api/airports` | ANGKASA proxy :8093 | 82 bandara Indonesia (OurAirports, large+medium, cache 24 jam) |
+| `GET /health` | ANGKASA proxy :8093 | Status proxy |
+
+### 3.2 Sumber di dalam proxy ANGKASA (`~/apps/angkasa/proxy.py`)
+| Sumber | Endpoint | Catatan |
+|---|---|---|
+| **Flightradar24** (utama) | `https://data-cloud.flightradar24.com/zones/fcgi/feed.js?bounds=N,S,W,E` | Feed publik FR24; butuh header browser (UA + Referer). Rute sudah ter-join. Termasuk MLAT/satelit/estimasi. **Tidak resmi — ToS FR24 §2.3 melarang akses programatik di luar API berbayar; dipakai untuk pemakaian pribadi.** Cache 10 detik. |
+| **OpenSky Network** | `https://opensky-network.org/api/states/all` | Anonim: 400 kredit/hari. Akun gratis (OAuth2) memberi 4.000 kredit/hari — pendaftaran terserah pemilik. Cache 900 detik. |
+| **adsb.fi** | `https://opendata.adsb.fi/api/v3/lat/{lat}/lon/{lon}/dist/250` | Grid ≤ 16 titik × radius 250 nm; dilewati saat viewport sangat lebar. Cache 45 detik. |
+| **adsb.lol** | `https://api.adsb.lol/v2/lat/{lat}/lon/{lon}/dist/250` | Hanya viewport kecil; kuota 500 req/hari/IP. Cache 90 detik. |
+| **Bandara OurAirports** | `https://davidmegginson.github.io/ourairports-data/airports.csv` | Disaring: Indonesia, large + medium = 82 bandara. Cache 24 jam. |
+
+### 3.3 Dedupe & gerakan mulus
+- Dedupe by ICAO24 hex; posisi paling segar menang.
+- **Tidak ada WebSocket di sumber gratis mana pun** (FR24 sendiri melakukan polling
+  ~8 detik). Gerakan mulus = **dead-reckoning**: poll tiap 15 detik, marker
+  diekstrapolasi tiap 1 detik sepanjang track dengan ground speed, maks 60 detik
+  dari timestamp data.
+- Kategori: komersial / umum & pribadi / helikopter (regex kode tipe) / di darat.
+  Warna ketinggian: >25.000 ft kuning, 10–25.000 ft teal, <10.000 ft hijau, di darat abu.
+- Detail: garis rute + progress bar ("% perjalanan · sisa ±km") via lookup IATA
+  OurAirports, mode "Ikuti" (follow).
+
+---
+
+## 4. Komoditas — port dari KOMODITAS (https://komoditas.i-o.my.id)
+
+Repo asal: https://github.com/io-ninja/komiditas (ejaan sesuai repo)
+Riset dataset (79 dataset, katalog lengkap): `laporan.md` + `datasets.csv` di
+`~/workspace/goals/data-komoditas-indonesia-berkoordinat-hermes/files/`
+
+### 4.1 Layer poligon — ArcGIS REST, query per viewport
+Semua layer di-query langsung dari browser ke layanan ArcGIS resmi (terbuka, tanpa API
+key), dengan cap 1.000 fitur/request, `AbortController` saat peta bergerak, dan
+min-zoom gating (peta harus cukup dekat sebelum layer dimuat — ada tombol kuning
+"ketuk untuk perbesar" yang memanggil `flyTo` ke zoom minimum layer).
+
+| Layer | Layanan | Endpoint query | Fitur | Min zoom |
+|---|---|---|---|---|
+| Sawit | Kementan Geoportal | `https://geoportal.pertanian.go.id/arcgis/rest/services/Hosted/IGT_Sawit_2023/FeatureServer/0/query` | 212.250 | 10 |
+| PITTI Perkebunan | BIG Satu Peta | `https://kspservices.big.go.id/satupeta/rest/services/PUBLIK/PERENCANAAN_RUANG/MapServer/99/query` | 14.281 | 9 |
+| IUP Tambang | BIG Satu Peta | `https://kspservices.big.go.id/satupeta/rest/services/PUBLIK/PERIZINAN_DAN_PERTANAHAN/MapServer/4/query` | 4.608 | 8 |
+| Perikanan Budidaya | BIG Satu Peta | `https://kspservices.big.go.id/satupeta/rest/services/PUBLIK/SUMBER_DAYA_ALAM_DAN_LINGKUNGAN/MapServer/51/query` | 48.307 | 10 |
+| Lahan Baku Sawah | BIG Satu Peta | `https://kspservices.big.go.id/satupeta/rest/services/PUBLIK/SUMBER_DAYA_ALAM_DAN_LINGKUNGAN/MapServer/36/query` | 1.242.551 | 12 |
+
+- **PITTI hanya mencakup Kalimantan Tengah** (bukan seluruh Indonesia).
+- **Sawit:** Kementan Geoportal hanya menerbitkan edisi IGT Sawit 2023 (+ varian
+  Kalteng 2023) — **tidak ada edisi 2024–2026**. Tutupan sawit 2025/2026 yang benar
+  hanya bisa didapat lewat klasifikasi citra satelit (Sentinel-2/Landsat via Colab)
+  — jalur itu belum dikerjakan.
+- Detail layer di halaman "Sumber Data" menautkan langsung ke halaman layanan
+  ArcGIS di atas (bukan sekadar nama).
+
+### 4.2 Layer titik — embedded (`__KOM_B64__`, statis)
+| Layer | Sumber | Titik | Halaman layanan |
+|---|---|---|---|
+| Pasar & Harga | WFP Food Prices via HDX (harga 8 bahan pokok, data s.d. 15 Nov 2026) | 223 pasar (222 ber-harga) | https://data.humdata.org/dataset/wfp-food-prices-for-indonesia |
+| Mineral Logam | BIG Satu Peta | 2.509 | https://kspservices.big.go.id/satupeta/rest/services/PUBLIK/SUMBER_DAYA_ALAM_DAN_LINGKUNGAN/MapServer/24 |
+| Pelabuhan Perikanan | BIG Satu Peta | 538 | https://kspservices.big.go.id/satupeta/rest/services/PUBLIK/SARANA_PRASARANA/MapServer/0 |
+
+### 4.3 GeoJSON mentah (unduhan terpisah)
+Delapan file GeoJSON hasil riset komoditas (poligon + titik, 201 MB total) tersedia
+sebagai ZIP di Google Drive:
+[komoditas-geojson.zip](https://drive.google.com/file/d/1urJpM7v7Vxkvr82j0f9V9BZXTpUFdZJV/view?usp=drivesdk)
+— dipakai untuk analisis di luar peta (QGIS/dll), bukan oleh halaman NUSANTARA
+(halaman memakai payload ter-embed + query ArcGIS langsung).
+
+---
+
+## 5. Tempat
+| Layer | Sumber | Jumlah | Cara ambil |
+|---|---|---|---|
+| Stasiun | Dataset GAPEKA (sama seperti kereta) | 995 | Embedded |
+| Pelabuhan | BMKG via proxy SEGARA | 676 | `GET /api/ports` |
+| Bandara | OurAirports via proxy ANGKASA | 82 | `GET /api/airports` |
+
+---
+
+## 6. Frontend — modul di dalam `template.html`
 
 ### Core
-Map init (Leaflet, canvas renderer, OSM tiles, zoom bottom-right), shared helpers (`distKm`, `fmtHM`, WIB clock), detail-panel shell (`openDetail`/`closeDetail`), layer state (`LAYERS = {train, ship, plane}`).
+Inisialisasi peta (Leaflet, canvas renderer, tile OSM, zoom di kanan bawah), helper
+bersama (`distKm`, `fmtHM`, jam WIB), cangkang panel detail (`openDetail` /
+`closeDetail`), state layer (`LAYERS = {train, ship, plane}`), legenda kontekstual
+(`renderLegend()` — hanya menampilkan keluarga layer yang sedang menyala).
 
-### Trains (SEPOOR port)
-- `loadTrainData()` — decodes payload, builds per-train segments with cumulative distances along route polylines.
-- `posAt(tr, t)` — position at time *t*: before / dwell / run (interpolated along geometry) / after; overnight trains wrap past midnight.
-- `refreshTrains()` — circle markers, live-GPS override when a feed position is < 5 min old, header counts.
-- `connectWS()` — 168Railway WebSocket; handles both `initial_data` (`data.trains`, no positions) and `train_updates` (`data` array with `averagePosition`); 30 s ping; max 3 reconnects.
-- Time controls: scrubber (0–1439 min), "Sekarang", play mode (1 min per 2 s tick).
-- Detail: schedule table with current segment highlighted, route polyline + station dots.
+### Kereta (port SEPOOR)
+- `loadTrainData()` — decode payload, bangun segmen per kereta dengan jarak
+  kumulatif sepanjang polyline rute.
+- `posAt(tr, t)` — posisi pada waktu *t* (sebelum / berhenti / berjalan /
+  sudah tiba; kereta malam wrap lewat tengah malam).
+- `refreshTrains()` — circle marker, override GPS live bila feed < 5 menit, hitungan header.
+- `connectWS()` — lihat §1.2.
+- Kontrol waktu: scrubber (0–1439 menit), "Sekarang", mode putar (1 menit per 2 detik).
+- Detail: tabel jadwal + garis rute + titik stasiun.
 
-### Ships (SEGARA client)
-- `loadShips()` — fetches viewport bbox from `/api/ships`; 60 s auto-refresh while layer on.
-- `renderShips()` — arrow divIcons rotated by COG (cap 800) + canvas dots beyond; 9 type filters with counts.
-- Detail: name, MMSI, flag, SOG/COG, destination, PELNI route/status, sources.
+### Kapal (klien SEGARA)
+- `loadShips()` — fetch bbox dari `/api/ships`; auto-refresh 60 detik selama layer menyala.
+- `renderShips()` — panah divIcon berputar sesuai COG (cap 800) + titik canvas selebihnya; 9 filter jenis + hitungan.
+- Detail: nama, MMSI, bendera, SOG/COG, tujuan, rute/status PELNI, sumber.
 
-### Planes (ANGKASA client)
-- `loadPlanes()` — fetches `/api/planes`; 15 s poll while layer on.
-- `extrapolate(p, now)` — dead-reckoning along track at ground speed, capped at 60 s from data timestamp; 1 s ticker moves markers smoothly (no WebSocket exists in any free source; FR24 itself polls).
-- Categories: commercial / general / helicopter (type-code regex) / on ground. Altitude colors: >25k ft yellow, 10–25k teal, <10k green, ground grey.
-- Detail: route line + progress bar (% + km remaining) via OurAirports IATA lookup, follow mode.
+### Pesawat (klien ANGKASA)
+- `loadPlanes()` — fetch `/api/planes`; poll 15 detik selama layer menyala.
+- `extrapolate(p, now)` — dead-reckoning sepanjang track dengan ground speed, cap 60 detik dari timestamp data; ticker 1 detik menggerakkan marker (lihat §3.3).
+- Detail: garis rute + progress bar (% + km sisa), mode "Ikuti".
 
-### Commodity layers (KOMODITAS port)
-- 5 polygon layers queried per viewport (ArcGIS REST, 1,000-feature cap, AbortController, min-zoom gating with tap-to-zoom hint): Sawit (Kementan IGT_Sawit_2023), PITTI Perkebunan (BIG, Kalteng coverage), IUP Tambang (BIG), Perikanan Budidaya (BIG), Lahan Baku Sawah (BIG).
-- 3 embedded point layers (lazy-built): Pasar & Harga (WFP via HDX, 8 staples), Mineral Logam (BIG), Pelabuhan Perikanan (BIG).
+### Komoditas (port KOMODITAS)
+- 5 layer poligon ArcGIS per viewport (lihat §4.1); 3 layer titik embedded (lihat §4.2).
+- Tombol "Semua Nyala / Semua Mati" untuk komoditas; legenda komoditas ikut
+  `renderLegend()`.
 
-### Places
-Stations (embedded, 995), BMKG ports (`/api/ports`, 676), airports (`/api/airports`, OurAirports ID large+medium, 82).
+### Pencarian & daftar
+Satu kolom pencarian untuk kereta, kapal, pesawat, stasiun, pelabuhan, bandara,
+pasar. Daftar "DI AREA INI" mengelompokkan kendaraan aktif (25 per jenis);
+pesawat diurutkan berdasarkan jarak.
 
-### Search & list
-Unified search across trains, ships, planes, stations, ports, airports, markets. "DI AREA INI" list groups active vehicles (25 per type), sorted by distance for planes.
+---
 
-## Server side (VPS "uy")
-- nginx container `nusantara` (containerd/nerdctl, `--net host`, restart unless-stopped, port 8084), bind-mounted `index.html` + `default.conf`.
+## 7. Server side (VPS "uy", 43.159.43.206)
+- Container nginx `nusantara` (containerd/nerdctl, `--net host`, restart
+  unless-stopped, port **8084**), bind-mount `index.html` + `default.conf`
+  (lihat `default.conf` untuk aturan proxy `/api/*`).
 - Cloudflare Tunnel "uy" ingress: `nusantara.i-o.my.id → http://localhost:8084`.
-- No new backend code: reuses the SEGARA and ANGKASA proxies unchanged.
+- **Tidak ada kode backend baru:** proxy SEGARA (:8092) dan ANGKASA (:8093) dipakai
+  ulang tanpa perubahan. Satu-satunya backend baru adalah konfigurasi nginx.
+- Deploy: timpa file di tempat (jangan rename — container bind-mount file tunggal
+  dan akan terus menyajikan inode lama), lalu `sudo -n nerdctl restart nusantara`,
+  lalu verifikasi string versi live (bukan sekadar HTTP 200):
+  `curl -s https://nusantara.i-o.my.id/ | grep -o "NUSANTARA v[0-9.]*"`.
+  Catatan: containerd berjalan sebagai root — perintah nerdctl butuh `sudo -n`.
 
-## Verification (2026-12-05)
-- Desktop browser: 197 trains + 1,029 planes + 6,073 ships together; Whoosh schedule detail; KM Labobar PELNI detail; sawit polygons at Samarinda; Gambir search.
-- Mobile 390×844 render: trains + planes together, drawer, ship layer 9,588.
-- v1.1 UX pass: compact mobile header, sticky drawer close, contextual legends, zoom chip + tap-to-zoom, swipe-down detail close, zoom-scaled train dots, market search, commodity all-on/off.
+---
+
+## 8. Cara nambah fitur / layer baru
+
+NUSANTARA sengaja dibuat supaya nambah fitur itu urusan copy-paste satu pola, bukan
+operasi bedah. Langkah umumnya:
+
+1. **Tentukan jenis datanya.**
+   - *Statis / GeoJSON* (mis. titik cuaca, titik SPBU, poligon baru) → embed seperti
+     titik komoditas: tambah payload di `build.py`, decode di `loadTrainData()`-style.
+   - *Live API* (mis. gempa BMKG, prakiraan cuaca) → tambah fetch seperti
+     `loadShips()`/`loadPlanes()`. Kalau sumbernya blokir CORS, buat/tambah endpoint
+     di proxy Python yang sudah ada (SEGARA/ANGKASA) atau proxy baru, lalu
+     teruskan lewat `default.conf` sebagai `/api/<baru>`.
+2. **Tambah toggle di sidebar** (blok TRANSPORTASI / KOMODITAS / TEMPAT) — satu
+   tombol + entri di `LAYERS` + fungsi `toggleLayer`/`togglePlace`.
+3. **Tambah fungsi render** — marker (divIcon SVG / circleMarker / canvas dot),
+   ikut pola cap ikon yang ada (kapal 800, pesawat 600) supaya peta tidak berat.
+4. **Daftarkan di legenda** — tambah keluarga warna di `renderLegend()` + token
+   warna di `DESIGN.md` (ikuti keluarga `train-*` / `ship-*` / `alt-*` / `poly-*`).
+5. **Tambah ke pencarian** bila objeknya bisa dicari (masukkan ke indeks pencarian
+   gabungan) dan ke daftar "DI AREA INI" bila berupa kendaraan/objek bergerak.
+6. **Tambah sumbernya ke dokumen ini (§1–§5) + panel "Sumber Data" di halaman**
+   — nama sumber sebagai **link** ke endpoint/halaman layanan, bukan sekadar nama.
+7. **Build → deploy → verifikasi:** `python3 build.py`, timpa `index.html` di VPS,
+   `sudo -n nerdctl restart nusantara`, cek string versi + render mobile 390×844.
+
+Contoh nyata: layer "Gempa BMKG" tinggal fetch
+`https://data.bmkg.go.id/DataMKG/TEWS/autogempa.json` (CORS-terbuka, bisa langsung
+dari browser), toggle + marker + legenda — tanpa menyentuh layer lain.
+
+---
+
+## 9. Verifikasi
+- **2026-12-05 (v1.0):** desktop — 197 kereta + 1.029 pesawat + 6.073 kapal
+  bersamaan; detail Whoosh; detail KM Labobar PELNI; poligon sawit di Samarinda;
+  pencarian Gambir. Mobile 390×844 — kereta + pesawat bersamaan, drawer,
+  layer kapal 9.588.
+- **2026-12-05 (v1.1):** header mobile ringkas, tombol tutup drawer sticky,
+  legenda kontekstual, chip zoom + ketuk-untuk-perbesar, geser-tutup detail,
+  titik kereta ikut zoom, pasar masuk pencarian, komoditas Semua Nyala/Mati.
+- **2026-12-07 (v1.2):** perbaikan legenda — legenda pindah dari kotak melayang
+  ke panel "KETERANGAN WARNA" di dalam sidebar (muncul juga di drawer mobile);
+  `renderLegend()` hanya menampilkan keluarga layer yang menyala (termasuk
+  komoditas + tempat); chip zoom disembunyikan saat panel detail/drawer terbuka.
+  Verifikasi render desktop 1280×800 + mobile 390×844.

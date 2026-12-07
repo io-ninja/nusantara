@@ -1,35 +1,114 @@
 # NUSANTARA
 
-One live map of Indonesia: trains, ships, aircraft, and commodity layers in a single page. Personal project, built from SEPOOR (trains), SEGARA (ships), ANGKASA (planes), and KOMODITAS (commodities).
+Satu peta live Indonesia: kereta, kapal, pesawat, dan lapisan komoditas dalam satu
+halaman. Gabungan dari empat aplikasi — **SEPOOR** (kereta), **SEGARA** (kapal),
+**ANGKASA** (pesawat), **KOMODITAS** (komoditas) — yang masing-masing tetap hidup
+sebagai aplikasi sendiri.
 
 **Live:** https://nusantara.i-o.my.id
+**Repo:** https://github.com/io-ninja/nusantara (private)
 
-## What you see
-- **🚂 Kereta** — 3,700 GAPEKA trains simulated from schedule, with live GPS override when available; time scrubber and playback; per-train schedule + route.
-- **🚢 Kapal** — merged AIS from three sources, deduplicated; 9 vessel-type filters; PELNI passenger ships with routes.
-- **✈️ Pesawat** — merged ADS-B from four sources, deduplicated; smooth dead-reckoning movement between polls; route progress and follow mode.
-- **🌴 Komoditas** — oil-palm, plantation (PITTI), mining permits, aquaculture, and rice-field polygons from official Indonesian geospatial services, plus market prices, mineral, and fishing-port points.
-- **📍 Tempat** — 995 stations, 676 BMKG ports, 82 airports.
-- **🔍 One search** across everything.
+## Yang terlihat di peta
 
-Layers toggle independently; only active layers fetch data. Default: trains + planes on.
+- **🚂 Kereta** — 3.700 kereta GAPEKA disimulasikan dari jadwal, ditimpa posisi GPS
+  live bila tersedia; scrubber waktu + mode putar; jadwal + rute per kereta.
+  ([SEPOOR](https://sepoor.i-o.my.id) · [repo](https://github.com/io-ninja/sepoor))
+- **🚢 Kapal** — AIS digabung dari tiga sumber, didedupe; 9 filter jenis kapal;
+  kapal PELNI lengkap dengan rute. ([SEGARA](https://segara.i-o.my.id) ·
+  [repo](https://github.com/io-ninja/segara))
+- **✈️ Pesawat** — ADS-B digabung dari empat sumber, didedupe; gerakan mulus
+  (dead-reckoning) antar polling; progress rute + mode Ikuti.
+  ([ANGKASA](https://angkasa.i-o.my.id) · [repo](https://github.com/io-ninja/angkasa))
+- **🌴 Komoditas** — poligon sawit, perkebunan (PITTI), izin tambang, budidaya
+  perikanan, dan lahan sawah dari layanan geospasial resmi, plus titik pasar &
+  harga, mineral, dan pelabuhan perikanan.
+  ([KOMODITAS](https://komoditas.i-o.my.id) · [repo](https://github.com/io-ninja/komiditas))
+- **📍 Tempat** — 995 stasiun, 676 pelabuhan BMKG, 82 bandara.
+- **🔍 Satu pencarian** untuk kereta, kapal, pesawat, stasiun, pelabuhan, bandara,
+  dan pasar.
 
-## Build
+Setiap layer bisa dinyalakan/dimatikan sendiri; layer yang mati tidak mengambil data.
+Default: kereta + pesawat menyala.
+
+## Dari mana datanya — ringkas
+
+Detail lengkap (endpoint, parameter, cache, aturan dedupe) ada di
+[ARCHITECTURE.md](ARCHITECTURE.md). Ringkasnya:
+
+### Kereta — SEPOOR
+- **Jadwal:** dataset GAPEKA 3.700 kereta (di-embed ke halaman).
+- **GPS live:** WebSocket `wss://realtime.168railway.com/ws/trains?v=2`
+  (posisi agregat per kereta; field `usernames` tidak pernah dibaca).
+- **Endpoint REST terkait:** `realtime.168railway.com/api/stations`,
+  `realtime.168railway.com/api/active-train-list`,
+  `168railway.com/api/web/simulation/trains` dan `/routes`.
+
+### Kapal — SEGARA (via proxy `:8092`, endpoint `/api/ships` + `/api/ports`)
+- **MarineTraffic** — `marinetraffic.com/getData/get_data_json_4/z:{z}/X:{x}/Y:{y}/station:0`
+  (endpoint internal peta publik; tidak resmi).
+- **Open Waters AIS** — `ais.openwaters.io/v1/vessels`.
+- **PELNI** — `jadwalkapal.id/api/live/`.
+- **Pelabuhan BMKG** — `dataweb.bmkg.go.id/maritim/fisp/multi-api/wilpro_wport_en-id.json`.
+
+### Pesawat — ANGKASA (via proxy `:8093`, endpoint `/api/planes` + `/api/airports`)
+- **Flightradar24** — `data-cloud.flightradar24.com/zones/fcgi/feed.js`
+  (feed publik; tidak resmi, ToS §2.3).
+- **OpenSky Network** — `opensky-network.org/api/states/all` (anonim 400 kredit/hari).
+- **adsb.fi** — `opendata.adsb.fi/api/v3/lat/{lat}/lon/{lon}/dist/250`.
+- **adsb.lol** — `api.adsb.lol/v2/lat/{lat}/lon/{lon}/dist/250`.
+- **Bandara OurAirports** — `davidmegginson.github.io/ourairports-data/airports.csv`.
+
+### Komoditas — ArcGIS REST (query langsung dari browser, tanpa API key)
+- **Sawit (Kementan)** — `geoportal.pertanian.go.id/arcgis/rest/services/Hosted/IGT_Sawit_2023/FeatureServer/0/query`
+  (hanya edisi 2023 yang diterbitkan; tidak ada 2024–2026).
+- **PITTI Perkebunan (BIG)** — `kspservices.big.go.id/satupeta/rest/services/PUBLIK/PERENCANAAN_RUANG/MapServer/99/query`
+  (hanya Kalimantan Tengah).
+- **IUP Tambang (BIG)** — `kspservices.big.go.id/satupeta/rest/services/PUBLIK/PERIZINAN_DAN_PERTANAHAN/MapServer/4/query`.
+- **Perikanan Budidaya (BIG)** — `kspservices.big.go.id/satupeta/rest/services/PUBLIK/SUMBER_DAYA_ALAM_DAN_LINGKUNGAN/MapServer/51/query`.
+- **Lahan Baku Sawah (BIG)** — `kspservices.big.go.id/satupeta/rest/services/PUBLIK/SUMBER_DAYA_ALAM_DAN_LINGKUNGAN/MapServer/36/query`.
+- **Titik Pasar & Harga (WFP via HDX)** — `data.humdata.org/dataset/wfp-food-prices-for-indonesia`.
+- **Titik Mineral (BIG)** — `kspservices.big.go.id/satupeta/rest/services/PUBLIK/SUMBER_DAYA_ALAM_DAN_LINGKUNGAN/MapServer/24`.
+- **Titik Pelabuhan Perikanan (BIG)** — `kspservices.big.go.id/satupeta/rest/services/PUBLIK/SARANA_PRASARANA/MapServer/0`.
+
+### GeoJSON mentah (di luar peta)
+Delapan file GeoJSON hasil riset komoditas (201 MB):
+[komoditas-geojson.zip](https://drive.google.com/file/d/1urJpM7v7Vxkvr82j0f9V9BZXTpUFdZJV/view?usp=drivesdk)
+(Google Drive). Katalog lengkap 79 dataset ada di `laporan.md` / `datasets.csv`
+hasil riset komoditas.
+
+## Build & jalan
 ```bash
-python3 build.py   # template.html + embedded datasets -> index.html
+python3 build.py   # template.html + dataset ter-embed -> index.html (~1.15 MB)
 ```
-Datasets are read from the local SEPOOR/KOMODITAS data folders (not in this repo). The built `index.html` is committed so the page can be served as-is.
+Dataset dibaca dari folder data lokal SEPOOR/KOMODITAS (tidak ada di repo). `index.html`
+hasil build ikut di-commit supaya halaman bisa disajikan apa adanya — **halaman yang
+jalan tetap single file**.
 
-## Run
-Serve `index.html` statically, with `/api/ships` + `/api/ports` proxied to the SEGARA proxy and `/api/planes` + `/api/airports` to the ANGKASA proxy (see `default.conf`). Trains and commodity points work fully offline from the embedded payloads; commodity polygons need internet access to BIG/Kementan ArcGIS services.
+Jalankan `index.html` secara statis, dengan `/api/ships` + `/api/ports` diteruskan ke
+proxy SEGARA dan `/api/planes` + `/api/airports` ke proxy ANGKASA (lihat
+`default.conf`). Kereta dan titik komoditas bekerja penuh dari payload ter-embed;
+poligon komoditas butuh internet ke layanan ArcGIS.
+
+## Nambah fitur / layer baru
+Gampang — tiap layer punya pola yang sama (toggle → ambil data → gambar marker →
+panel detail → legenda). Langkah lengkapnya ada di
+[ARCHITECTURE.md §8](ARCHITECTURE.md#8-cara-nambah-fitur--layer-baru):
+data statis/GeoJSON tinggal di-embed seperti titik komoditas; API live tinggal
+tambah fetch seperti kapal/pesawat (kalau sumbernya blokir CORS, lewatkan proxy
+Python yang sudah ada); lalu daftarkan toggle, marker, legenda, dan sumbernya.
 
 ## Download
 - Source bundle (v1.2, ZIP): [nusantara-source-v1.2.zip](https://drive.google.com/file/d/1ZNL-iY8cL0z-MKp3ZpEhPNAIVoc87iQS/view?usp=drivesdk) (Google Drive)
 
-## Sources
-- Trains: GAPEKA schedule dataset; live GPS aggregate via 168Railway realtime feed.
-- Ships: MarineTraffic public map, Open Waters AIS, PELNI via jadwalkapal.id; ports from BMKG.
-- Planes: Flightradar24, OpenSky Network, adsb.fi, adsb.lol; airports from OurAirports.
-- Commodities: BIG Satu Peta, Kementan Geoportal, WFP Food Prices via HDX.
+## Dokumen lain
+- [ARCHITECTURE.md](ARCHITECTURE.md) — semua sumber data + endpoint + aliran data + cara nambah fitur.
+- [AGENT.md](AGENT.md) — panduan kerja untuk agent (file mana yang diedit, aturan keras, deploy).
+- [DESIGN.md](DESIGN.md) — token desain neo-brutalism (warna, tipografi, komponen).
 
-Personal, non-commercial use. Some feeds are unofficial and may change or stop working at any time.
+## Riwayat versi
+- **v1.0** (2026-12-05) — gabungan empat aplikasi; verifikasi desktop + mobile.
+- **v1.1** (2026-12-05) — polish responsive/intuitif (header ringkas, legenda kontekstual, pasar masuk pencarian).
+- **v1.2** (2026-12-07) — perbaikan legenda: legenda pindah ke panel "KETERANGAN WARNA" di sidebar (muncul juga di drawer HP), hanya menampilkan layer yang menyala; chip zoom disembunyikan saat panel detail/drawer terbuka.
+
+Pemakaian pribadi, non-komersial. Sebagian feed tidak resmi dan bisa berubah atau
+berhenti kapan saja.

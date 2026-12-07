@@ -20,15 +20,25 @@ A single static `index.html` (built from `template.html` by `build.py`) embeds t
 - `default.conf` — nginx config (port 8084 + API proxying).
 - `cf_add_nusantara.js` — Cloudflare Tunnel/DNS helper. Local only, gitignored (contains zone/tunnel IDs).
 
-## Data sources (per layer)
+## Data sources (per layer) — full endpoint catalog in ARCHITECTURE.md §1–§5
 | Layer | Source | Refresh |
 |---|---|---|
-| Trains | Embedded GAPEKA dataset + 168Railway realtime WebSocket (aggregate GPS) | sim tick 2 s, WS live |
-| Ships | SEGARA proxy: MarineTraffic public-map endpoint + Open Waters + PELNI (jadwalkapal.id), deduped by MMSI/name | 60 s |
-| Planes | ANGKASA proxy: Flightradar24 feed + OpenSky + adsb.fi + adsb.lol, deduped by ICAO24 | 15 s + 1 s dead-reckoning interpolation |
-| Commodity polygons | BIG Satu Peta + Kementan Geoportal ArcGIS REST (per-viewport) | on map move |
-| Commodity points | Embedded: WFP Food Prices (HDX), BIG mineral, BIG fishing ports | static |
-| Places | Embedded stations; BMKG ports via SEGARA proxy; OurAirports via ANGKASA proxy | static / 24 h cache |
+| Trains | Embedded GAPEKA dataset + 168Railway realtime WebSocket `wss://realtime.168railway.com/ws/trains?v=2` (aggregate GPS only) | sim tick 2 s, WS live |
+| Ships | SEGARA proxy: MarineTraffic public-map endpoint (`marinetraffic.com/getData/get_data_json_4/...`) + Open Waters (`ais.openwaters.io/v1/vessels`) + PELNI (`jadwalkapal.id/api/live/`), deduped by MMSI/name | 60 s |
+| Planes | ANGKASA proxy: Flightradar24 feed (`data-cloud.flightradar24.com/zones/fcgi/feed.js`) + OpenSky (`opensky-network.org/api/states/all`) + adsb.fi + adsb.lol, deduped by ICAO24 | 15 s + 1 s dead-reckoning interpolation |
+| Commodity polygons | BIG Satu Peta + Kementan Geoportal ArcGIS REST (per-viewport; exact `/query` URLs in ARCHITECTURE.md §4.1) | on map move |
+| Commodity points | Embedded: WFP Food Prices (HDX, https://data.humdata.org/dataset/wfp-food-prices-for-indonesia), BIG mineral (MapServer/24), BIG fishing ports (MapServer/0) | static |
+| Places | Embedded stations; BMKG ports via SEGARA proxy (`dataweb.bmkg.go.id/maritim/fisp/multi-api/wilpro_wport_en-id.json`); OurAirports via ANGKASA proxy (`davidmegginson.github.io/ourairports-data/airports.csv`) | static / 24 h cache |
+| GeoJSON raw files | 8 GeoJSON (201 MB) in Drive: https://drive.google.com/file/d/1urJpM7v7Vxkvr82j0f9V9BZXTpUFdZJV/view?usp=drivesdk | — |
+
+## Adding a feature / layer — checklist (full guide: ARCHITECTURE.md §8)
+1. Pick the data shape: static/GeoJSON → embed like komoditas points; live API → fetch like ships/planes (CORS-blocked source goes through an existing Python proxy or a new `/api/*` route in `default.conf`).
+2. Add a sidebar toggle + `LAYERS` entry + `toggleLayer`/`togglePlace` wiring.
+3. Add a render function (divIcon SVG / circleMarker / canvas dot); respect the icon caps (ships 800, planes 600).
+4. Register the color family in `renderLegend()` and the color tokens in `DESIGN.md`.
+5. Add the object to unified search and (if moving) to the "DI AREA INI" list.
+6. **Document the source in ARCHITECTURE.md (§1–§5) and in the page's "Sumber Data" panel — source name as a link to the endpoint/service page, never just a name.**
+7. Build → deploy → verify (below).
 
 ## Hard rules
 1. **Never edit `index.html` directly** — change `template.html`, then run `python3 build.py`.

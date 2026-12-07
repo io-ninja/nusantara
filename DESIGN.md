@@ -197,8 +197,7 @@ label uppercase 11px letter-spacing 0.5px. Input pencarian 16px
   + tombol "✕ Tutup Panel" merah yang **sticky** di atas drawer; panel detail
   jadi lembar bawah 52dvh dengan drag-handle bar dan bisa digeser ke bawah
   untuk menutup.
-- Di bawah 640px: header ringkas (statistik kecil), legenda disembunyikan,
-  footer disembunyikan.
+- Di bawah 640px: header ringkas (statistik kecil), footer disembunyikan.
 
 ## Components
 
@@ -214,9 +213,10 @@ label uppercase 11px letter-spacing 0.5px. Input pencarian 16px
   (maks 800 ikon), sisanya titik canvas radius 4.
 - **Marker pesawat:** SVG pesawat berputar sesuai track, isi warna `alt-*`
   (maks 600 ikon), sisanya titik canvas radius 3.
-- **Legenda kontekstual:** kotak card kiri bawah (desktop saja) — hanya
-  menampilkan keluarga layer yang menyala: jenis kereta, jenis kapal,
-  ketinggian pesawat.
+- **Legenda kontekstual:** panel "KETERANGAN WARNA" di dalam sidebar (sejak v1.2,
+  sebelumnya kotak melayang) — hanya menampilkan keluarga layer yang menyala:
+  jenis kereta, jenis kapal, ketinggian pesawat, poligon + titik komoditas,
+  tempat. Karena di dalam sidebar, legenda juga tampil di drawer pada HP.
 - **Chip Zoom + petunjuk zoom:** chip "Zoom N" kanan atas; saat layer
   poligon butuh zoom lebih dalam, tombol kuning "… belum tampil — ketuk
   untuk perbesar" melakukan flyTo ke zoom minimum layer tersebut.
