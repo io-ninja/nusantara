@@ -18,8 +18,13 @@ A single static `index.html` (built from `template.html` by `build.py`) embeds t
 - `build.py` — embeds the two payloads into `template.html`, writes `index.html` (~1.15 MB).
 - `index.html` — build output, deployed as-is.
 - `proxy/proxy.py` — NUSANTARA's own backend (ships + planes, stdlib only). Standalone copy of the SEGARA + ANGKASA proxy logic; runs as systemd service `nusantara-proxy` on 127.0.0.1:8094. Changes in the SEGARA/ANGKASA proxies do NOT flow here — sync manually if needed.
-- `server.js` — the same backend + frontend server in Node.js (no dependencies, Node 18+). For local runs where Python is unavailable: `node server.js` → http://localhost:8094. Keep in sync with `proxy/proxy.py` when the backend logic changes.
+- `server.js` — the same backend + frontend server in Node.js (no dependencies, Node 18+). For local runs where Python is unavailable: `node server.js` → http://localhost:8094. Keep in sync with `proxy/proxy.py` when the backend logic changes. Also serves `/` + `/index.html`.
 - `run-local.py` — local alternative: serves the frontend on :8084 and forwards `/api/*` to the backend (like nginx on the VPS). No longer the primary local path (the backend serves the frontend itself).
+
+## Running locally (three ways — see ARCHITECTURE.md §7.3 for detail)
+1. Double-click `index.html` (file://) — no server needed; ships/planes come from the public backend via `API_BASE` (needs internet + VPS backend up).
+2. `python3 proxy/proxy.py` → http://localhost:8094 (backend + frontend in one process).
+3. `node server.js` → http://localhost:8094 (same, when Python is unavailable).
 - `default.conf` — nginx config (port 8084 + all `/api/*` → 127.0.0.1:8094).
 - `cf_add_nusantara.js` — Cloudflare Tunnel/DNS helper. Local only, gitignored (contains zone/tunnel IDs).
 
@@ -41,7 +46,7 @@ A single static `index.html` (built from `template.html` by `build.py`) embeds t
 4. Register the color family in `renderLegend()` and the color tokens in `DESIGN.md`.
 5. Add the object to unified search and (if moving) to the "DI AREA INI" list.
 6. **Document the source in ARCHITECTURE.md (§1–§5) and in the page's "Sumber Data" panel — source name as a link to the endpoint/service page, never just a name.**
-7. Build → deploy → verify (below).
+7. **Semua fetch `/api/*` baru wajib memakai `${API_BASE}`** (lihat ARCHITECTURE.md §7.3) — fetch relatif mentah (`fetch("/api/...")`) akan gagal saat halaman dibuka langsung sebagai file. Build → deploy → verify (below).
 
 ## Hard rules
 1. **Never edit `index.html` directly** — change `template.html`, then run `python3 build.py`.

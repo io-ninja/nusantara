@@ -137,6 +137,7 @@ Python yang sudah ada); lalu daftarkan toggle, marker, legenda, dan sumbernya.
 - **v1.0** (2026-12-05) — gabungan empat aplikasi; verifikasi desktop + mobile.
 - **v1.1** (2026-12-05) — polish responsive/intuitif (header ringkas, legenda kontekstual, pasar masuk pencarian).
 - **v1.2** (2026-12-07) — perbaikan legenda: legenda pindah ke panel "KETERANGAN WARNA" di sidebar (muncul juga di drawer HP), hanya menampilkan layer yang menyala; chip zoom disembunyikan saat panel detail/drawer terbuka.
+- **Backend mandiri + jalan lokal (2026-12-07, frontend tetap v1.2):** NUSANTARA lepas dari proxy SEGARA (:8092) dan ANGKASA (:8093) — backend sendiri `proxy/proxy.py` di :8094 (juga menyajikan `index.html`), alternatif Node `server.js`, plus mode buka-langsung `index.html` (file://) lewat `API_BASE` + CORS. Detail: [ARCHITECTURE.md §7–§9](ARCHITECTURE.md).
 
 Pemakaian pribadi, non-komersial. Sebagian feed tidak resmi dan bisa berubah atau
 berhenti kapan saja.

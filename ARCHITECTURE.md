@@ -21,11 +21,20 @@ Browser (single-file Leaflet app, index.html ~1.15 MB)
   │                              (GPS live kereta, agregat per kereta)
   ├─ ArcGIS REST (per-viewport) ► BIG Satu Peta + Kementan Geoportal
   │                              (5 layer poligon komoditas — lihat §5)
-  └─ same-origin /api/* (nginx reverse-proxy, tidak ada CORS)
-       └─ semua /api/* → NUSANTARA proxy  127.0.0.1:8094 (proxy/proxy.py)
-            salinan mandiri dari logika SEGARA + ANGKASA — BUKAN proxy :8092/:8093.
-            NUSANTARA tidak bergantung pada aplikasi lain; SEGARA/ANGKASA tetap
-            jalan sendiri dengan proxy mereka masing-masing.
+  └─ /api/* (kapal + pesawat) — dua jalur, tergantung cara buka halaman:
+       ├─ disajikan lewat http(s) → jalur relatif, same-origin (nginx / proxy lokal)
+       └─ dibuka langsung sebagai file (file://) → API_BASE absolut ke
+          https://nusantara.i-o.my.id (lihat §7.3); backend mengizinkan CORS.
+
+## Cara menjalankan (tiga cara, semuanya sah)
+
+1. **Situs live:** https://nusantara.i-o.my.id (nginx :8084 → proxy :8094).
+2. **Lokal dengan server (1 perintah):** `python3 proxy/proxy.py` atau
+   `node server.js` → buka http://localhost:8094. Backend menyajikan
+   `index.html` + `/api/*` dalam satu proses.
+3. **Lokal tanpa server:** double-click `index.html` (file://). Kereta + titik
+   komoditas tampil dari payload ter-embed; kapal/pesawat diambil dari backend
+   publik lewat `API_BASE` (butuh internet + backend VPS menyala).
 ```
 
 Semua API kapal/pesawat dilewatkan proxy Python di VPS (bukan langsung dari browser),
@@ -239,12 +248,37 @@ pesawat diurutkan berdasarkan jarak.
   (lihat `default.conf` untuk aturan proxy `/api/*`).
 - **Backend sendiri:** `proxy/proxy.py` (Python stdlib saja, tanpa dependensi)
   berjalan sebagai systemd user service `nusantara-proxy` di **127.0.0.1:8094**,
-  melayani `/api/ships`, `/api/ports`, `/api/planes`, `/api/airports`, `/health`.
+  melayani `/api/ships`, `/api/ports`, `/api/planes`, `/api/airports`, `/health`,
+  plus menyajikan `index.html` untuk `/` (dipakai saat jalan lokal).
   Isinya salinan mandiri dari logika proxy SEGARA + ANGKASA — NUSANTARA **tidak
   bergantung** pada proxy SEGARA (:8092) maupun ANGKASA (:8093); kedua aplikasi
   itu tetap jalan sendiri dengan proxy mereka. **Perubahan di proxy SEGARA/ANGKASA
   tidak otomatis masuk ke sini** — sinkronkan manual bila perlu.
+- **Backend versi Node:** `server.js` — port 1:1 dari `proxy/proxy.py` ke Node.js
+  (tanpa dependensi, Node 18+, pakai fetch bawaan). Untuk jalan lokal bila Python
+  tidak tersedia: `node server.js` → http://localhost:8094. **Jaga keduanya
+  tetap sinkron** bila logika backend berubah.
+- **Alternatif lokal lama:** `run-local.py` — menyajikan frontend di :8084 dan
+  meneruskan `/api/*` ke backend (seperti nginx). Bukan lagi jalur utama.
 - Cloudflare Tunnel "uy" ingress: `nusantara.i-o.my.id → http://localhost:8084`.
+
+### 7.3 Mode file:// (buka langsung index.html) + CORS
+- Frontend memakai konstanta `API_BASE` di `template.html`:
+  `location.protocol.startsWith("http") ? "" : "https://nusantara.i-o.my.id"`.
+  Disajikan lewat http(s) → jalur relatif (same-origin); dibuka sebagai file →
+  URL absolut ke backend publik. **Semua fetch `/api/*` baru wajib memakai
+  `${API_BASE}`** — fetch relatif mentah akan gagal dari file://.
+- Backend mengirim `Access-Control-Allow-Origin: *` di semua respons `/api/*`
+  (dan `/health`), supaya fetch lintas-origin dari halaman file:// diizinkan
+  browser. Tanpa kredensial, jadi `*` aman di sini. Terverifikasi live dengan
+  `curl -H "Origin: null"`.
+- Yang tetap butuh internet saat dibuka sebagai file: tile peta OSM, Leaflet CDN
+  (unpkg), poligon ArcGIS, WebSocket GPS kereta, dan `/api/*`. Kereta (simulasi
+  jadwal) + titik komoditas bekerja penuh offline dari payload ter-embed.
+- Batas yang diketahui: browser tes tanpa internet tidak bisa memverifikasi
+  fetch file:// → API publik secara end-to-end; yang terverifikasi: header CORS
+  live + kereta tampil (186–188) dari file:// + semua endpoint lewat backend
+  lokal.
 - Deploy: timpa file di tempat (jangan rename — container bind-mount file tunggal
   dan akan terus menyajikan inode lama), lalu `sudo -n nerdctl restart nusantara`,
   lalu verifikasi string versi live (bukan sekadar HTTP 200):
@@ -298,3 +332,15 @@ dari browser), toggle + marker + legenda — tanpa menyentuh layer lain.
   ke :8094. Verifikasi live: `/api/ships` (KM Gunung Dempo PELNI), `/api/planes`
   (FR24/OpenSky), `/api/ports`, `/api/airports` — semua lewat :8094. Frontend
   tidak berubah (tetap v1.2).
+- **2026-12-07 (jalan lokal):** `proxy/proxy.py` juga menyajikan `index.html`
+  (rute `/`), jadi jalan lokal cukup 1 perintah (`python3 proxy/proxy.py` →
+  http://localhost:8094). Alternatif: `server.js` (port Node 1:1, tanpa
+  dependensi, `node server.js` → :8094) + `run-local.py` (frontend :8084).
+  Verifikasi lokal: frontend 200 + `/api/ports` + `/api/airports` + `/api/planes`
+  lewat backend.
+- **2026-12-07 (buka langsung file://):** `template.html` memakai `API_BASE`
+  (relatif saat http(s), absolut ke https://nusantara.i-o.my.id saat file://);
+  backend mengirim `Access-Control-Allow-Origin: *` (terverifikasi live dengan
+  `Origin: null`). Verifikasi file:// di Chromium: kereta tampil 186–188 dari
+  payload ter-embed; fetch API publik tidak bisa diuji end-to-end dari browser
+  tes (tanpa internet) — yang terverifikasi adalah header CORS + logika API_BASE.
