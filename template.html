@@ -54,12 +54,13 @@ input[type=range]{width:100%;accent-color:var(--ink)}
 #hintBar{position:absolute;bottom:76px;left:50%;transform:translateX(-50%);z-index:11;background:var(--ink);color:#fff;border:2px solid var(--ink);box-shadow:3px 3px 0 rgba(0,0,0,.35);padding:8px 12px;font-size:13px;font-weight:700;display:none;max-width:92vw;text-align:center}
 #zoomChip{position:absolute;top:12px;right:12px;z-index:9;background:var(--card);border:2px solid var(--ink);box-shadow:2px 2px 0 var(--ink);padding:3px 9px;font-size:12px;font-weight:800}
 #zoomHint{position:absolute;top:48px;right:12px;z-index:9;background:var(--accent);border:2px solid var(--ink);box-shadow:2px 2px 0 var(--ink);padding:7px 10px;font-size:12px;font-weight:800;display:none;max-width:70vw;text-align:left}
-#legend{position:absolute;left:12px;bottom:76px;z-index:8;background:var(--card);border:2px solid var(--ink);box-shadow:2px 2px 0 var(--ink);padding:7px 10px;font-size:11px;font-weight:700;line-height:1.8;max-height:38dvh;overflow-y:auto}
+#legend{font-size:12px;font-weight:700;line-height:1.9}
 #legend i{display:inline-block;width:11px;height:11px;border:1.5px solid var(--ink);margin-right:6px;vertical-align:-1px}
-#legend h4{font-size:11px;margin:2px 0}
+#legend h4{font-size:12px;margin:6px 0 2px}
+#legendPanel{display:none}
 .mapbtns{z-index:3}
 #hintBar button{background:var(--accent);margin-left:8px;padding:2px 8px;min-height:0}
-#emptyHint{position:absolute;top:14px;left:50%;transform:translateX(-50%);z-index:9;background:var(--card);border:3px solid var(--ink);box-shadow:3px 3px 0 var(--ink);padding:8px 14px;font-weight:700;font-size:13px;display:none;text-align:center;max-width:88vw}
+#emptyHint{position:absolute;top:56px;left:50%;transform:translateX(-50%);z-index:9;background:var(--card);border:3px solid var(--ink);box-shadow:3px 3px 0 var(--ink);padding:8px 14px;font-weight:700;font-size:13px;display:none;text-align:center;max-width:88vw}
 .prog{height:12px;border:2px solid var(--ink);background:#eee;margin:6px 0;position:relative}
 .prog i{position:absolute;inset:0;right:auto;background:var(--accent2)}
 table.sched{width:100%;border-collapse:collapse;font-size:12px;margin-top:6px}
@@ -86,7 +87,6 @@ footer{flex:none;font-size:11px;padding:6px 12px;border-top:3px solid var(--ink)
   .stats .stat span{font-size:8px}
   header{gap:8px;padding:8px 10px;padding-top:calc(8px + env(safe-area-inset-top))}
   header h1{font-size:16px}
-  #legend{display:none!important}
   footer{display:none}
 }
 </style>
@@ -135,6 +135,10 @@ footer{flex:none;font-size:11px;padding:6px 12px;border-top:3px solid var(--ink)
       <div id="pointBtns"></div>
       <div style="font-size:11px;margin-top:6px" id="polyHint">Poligon dimuat per area peta yang terlihat. Perbesar peta untuk memuat.</div>
     </div>
+    <div class="panel" id="legendPanel"><h2>KETERANGAN WARNA</h2>
+      <div style="font-size:12px;margin-bottom:4px">Warna titik di peta artinya:</div>
+      <div id="legend"></div>
+    </div>
     <div class="panel"><h2>TEMPAT</h2>
       <button class="fbtn" id="tglStation" aria-pressed="false">🚉 Stasiun <span class="n" id="nStation">–</span></button>
       <button class="fbtn" id="tglPort" aria-pressed="false">⚓ Pelabuhan <span class="n" id="nPort">–</span></button>
@@ -156,17 +160,20 @@ footer{flex:none;font-size:11px;padding:6px 12px;border-top:3px solid var(--ink)
   <div id="map"></div>
   <div id="zoomChip">Zoom 5</div>
   <button id="zoomHint"></button>
-  <div id="legend"></div>
   <div id="hintBar">Nyalakan layer di panel kiri, ketuk objek di peta untuk detailnya.<button id="hintOk">OK</button></div>
   <div id="emptyHint">Tidak ada objek di area ini — geser peta atau nyalakan layer lain.</div>
   <div class="mapbtns"><button id="btnRefresh">↻ Refresh</button></div>
   <div id="detail" class="panel"></div>
 </main>
-<footer>NUSANTARA v1.1 — SEPOOR + SEGARA + ANGKASA + KOMODITAS dalam satu peta · pemakaian pribadi</footer>
+<footer>NUSANTARA v1.2 — SEPOOR + SEGARA + ANGKASA + KOMODITAS dalam satu peta · pemakaian pribadi</footer>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 const DATA_B64="__DATA_B64__";
 const KOM_B64="__KOM_B64__";
+// Kalau halaman disajikan lewat http(s) pakai jalur relatif (same-origin).
+// Kalau dibuka langsung sebagai file (file://), pakai URL publik supaya
+// data kapal/pesawat tetap bisa diambil — backend mengizinkan CORS.
+const API_BASE=location.protocol.startsWith("http")?"":"https://nusantara.i-o.my.id";
 const $=id=>document.getElementById(id);
 const pad=n=>String(n).padStart(2,"0");
 const DAY=86400000;
@@ -183,8 +190,9 @@ const dotRenderer=L.canvas({padding:.5});
 
 const LAYERS={train:true,ship:false,plane:true};
 let detailKind=null,detailRef=null,routeLine=null,selRouteLayer=L.layerGroup().addTo(map);
-function closeDetail(){ $("detail").classList.remove("open"); detailKind=null; detailRef=null; if(routeLine){map.removeLayer(routeLine);routeLine=null;} selRouteLayer.clearLayers(); }
-function openDetail(html){ const d=$("detail"); d.innerHTML=`<div class="handle"></div><button class="close" onclick="closeDetail()">✕</button>`+html; d.classList.add("open"); if(window.innerWidth<=900) setTimeout(()=>map.panBy([0,-Math.round(map.getSize().y*0.24)],{animate:true}),350); }
+let zoomHintWasVisible=false;
+function closeDetail(){ $("detail").classList.remove("open"); detailKind=null; detailRef=null; if(routeLine){map.removeLayer(routeLine);routeLine=null;} selRouteLayer.clearLayers(); $("zoomChip").style.display="block"; if(zoomHintWasVisible)$("zoomHint").style.display="block"; }
+function openDetail(html){ zoomHintWasVisible=$("zoomHint").style.display==="block"; $("zoomChip").style.display="none"; $("zoomHint").style.display="none"; const d=$("detail"); d.innerHTML=`<div class="handle"></div><button class="close" onclick="closeDetail()">✕</button>`+html; d.classList.add("open"); if(window.innerWidth<=900) setTimeout(()=>map.panBy([0,-Math.round(map.getSize().y*0.24)],{animate:true}),350); }
 function kv(k,v){return `<div class="kv"><span>${k}</span><b>${v}</b></div>`;}
 
 /* ================= KERETA (SEPOOR) ================= */
@@ -321,7 +329,7 @@ async function loadShips(){
   if(!LAYERS.ship)return;
   const b=map.getBounds();
   try{
-    const r=await fetch(`/api/ships?bbox=${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()}&z=${map.getZoom()}`);
+    const r=await fetch(`${API_BASE}/api/ships?bbox=${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()}&z=${map.getZoom()}`);
     const d=await r.json();ships=d.ships||[];
     $("stShip").textContent=(d.total??ships.length).toLocaleString("id-ID");
     $("nShip").textContent=ships.length.toLocaleString("id-ID");
@@ -384,7 +392,7 @@ async function loadPlanes(){
   if(!LAYERS.plane)return;
   const b=map.getBounds();
   try{
-    const r=await fetch(`/api/planes?bbox=${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()}`);
+    const r=await fetch(`${API_BASE}/api/planes?bbox=${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()}`);
     const d=await r.json();planes=d.planes||[];
     $("stPlane").textContent=(d.total??planes.length).toLocaleString("id-ID");
     $("nPlane").textContent=planes.length.toLocaleString("id-ID");
@@ -517,6 +525,7 @@ function renderKomBtns(){
   document.querySelectorAll("[data-poly]").forEach(b=>b.onclick=()=>{const st=polyState[b.dataset.poly];st.on=!st.on;if(st.on)st.group.addTo(map);else map.removeLayer(st.group);renderKomBtns();refreshPoly();});
   $("pointBtns").innerHTML=Object.entries(POINT_META).map(([k,m])=>`<button class="fbtn ${pointState[k].on?'on':''}" data-pt="${k}" aria-pressed="${pointState[k].on}"><span class="dot" style="background:${m.color}"></span>${m.label} <span class="n">${(KOM[k]||[]).length.toLocaleString("id-ID")}</span></button>`).join("");
   document.querySelectorAll("[data-pt]").forEach(b=>b.onclick=()=>{const st=pointState[b.dataset.pt];st.on=!st.on;if(st.on){buildPointLayer(b.dataset.pt);st.group.addTo(map);}else map.removeLayer(st.group);renderKomBtns();});
+  renderLegend();
 }
 
 /* ================= TEMPAT ================= */
@@ -529,14 +538,14 @@ function buildStations(){
   }
 }
 async function loadPorts(){
-  try{const r=await fetch("/api/ports");const d=await r.json();PORTS=d.ports||[];$("nPort").textContent=PORTS.length.toLocaleString("id-ID");
+  try{const r=await fetch(`${API_BASE}/api/ports`);const d=await r.json();PORTS=d.ports||[];$("nPort").textContent=PORTS.length.toLocaleString("id-ID");
     portLayer.clearLayers();
     for(const p of PORTS)L.circleMarker([p.lat,p.lon],{renderer:dotRenderer,radius:4,color:"#141414",weight:1.5,fillColor:"#FFD02F",fillOpacity:1})
       .on("click",()=>{detailKind="port";openDetail(`<h2>⚓ ${p.name}</h2>${kv("Koordinat",`${p.lat}, ${p.lon}`)}${kv("Sumber","BMKG")}`);}).addTo(portLayer);
   }catch(e){}
 }
 async function loadAirports(){
-  try{const r=await fetch("/api/airports");const d=await r.json();AIRPORTS=d.airports||[];$("nAirport").textContent=AIRPORTS.length.toLocaleString("id-ID");
+  try{const r=await fetch(`${API_BASE}/api/airports`);const d=await r.json();AIRPORTS=d.airports||[];$("nAirport").textContent=AIRPORTS.length.toLocaleString("id-ID");
     airportLayer.clearLayers();
     for(const a of AIRPORTS)L.circleMarker([a.lat,a.lon],{renderer:dotRenderer,radius:a.type==="large_airport"?5:3,color:"#141414",weight:1.5,fillColor:"#fff",fillOpacity:1})
       .on("click",()=>{detailKind="airport";openDetail(`<h2>🛫 ${a.iata||a.icao}</h2>${kv("Nama",a.name)}${kv("Kota",a.city||"—")}${kv("ICAO",a.icao||"—")}`);}).addTo(airportLayer);
@@ -596,11 +605,20 @@ $("q").addEventListener("input",doSearch);
 /* ================= LAYER TOGGLES & INIT ================= */
 function renderLegend(){
   let h="";
-  if(LAYERS.train)h+=`<h4>🚂 Jenis kereta</h4>`+Object.values(TYPE_META).map(m=>`<div><i style="background:${m.color}"></i>${m.label}</div>`).join("");
-  if(LAYERS.ship)h+=`<h4>🚢 Jenis kapal</h4>`+SHIP_TYPES.map(t=>`<div><i style="background:${t.color}"></i>${t.label}</div>`).join("");
-  if(LAYERS.plane)h+=`<h4>✈️ Ketinggian pesawat</h4><div><i style="background:#FFD02F"></i>Jelajah tinggi (&gt;25rb ft)</div><div><i style="background:#4ECDC4"></i>Menengah (10–25rb ft)</div><div><i style="background:#9BE15D"></i>Rendah (&lt;10rb ft)</div><div><i style="background:#999"></i>Di darat</div>`;
+  if(LAYERS.train)h+=`<h4>🚂 Warna kereta</h4>`+Object.values(TYPE_META).map(m=>`<div><i style="background:${m.color}"></i>${m.label}</div>`).join("");
+  if(LAYERS.ship)h+=`<h4>🚢 Warna kapal</h4>`+SHIP_TYPES.map(t=>`<div><i style="background:${t.color}"></i>${t.label}</div>`).join("");
+  if(LAYERS.plane)h+=`<h4>✈️ Warna pesawat (ketinggian)</h4><div><i style="background:#FFD02F"></i>Jelajah tinggi (&gt;25rb ft)</div><div><i style="background:#4ECDC4"></i>Menengah (10–25rb ft)</div><div><i style="background:#9BE15D"></i>Rendah (&lt;10rb ft)</div><div><i style="background:#999"></i>Di darat</div>`;
+  const polyOn=POLY_LAYERS.filter(c=>polyState[c.key].on);
+  if(polyOn.length)h+=`<h4>🌴 Komoditas (poligon)</h4>`+polyOn.map(c=>`<div><i style="background:${c.color}"></i>${c.label}</div>`).join("");
+  const ptOn=Object.entries(POINT_META).filter(([k])=>pointState[k].on);
+  if(ptOn.length)h+=`<h4>🧺 Komoditas (titik)</h4>`+ptOn.map(([,m])=>`<div><i style="background:${m.color}"></i>${m.label}</div>`).join("");
+  const places=[];
+  if($("tglStation").classList.contains("on"))places.push(`<div><i style="background:#fff"></i>Stasiun</div>`);
+  if($("tglPort").classList.contains("on"))places.push(`<div><i style="background:#FFD02F"></i>Pelabuhan</div>`);
+  if($("tglAirport").classList.contains("on"))places.push(`<div><i style="background:#fff"></i>Bandara</div>`);
+  if(places.length)h+=`<h4>📍 Tempat</h4>`+places.join("");
   $("legend").innerHTML=h;
-  $("legend").style.display=h?"block":"none";
+  $("legendPanel").style.display=h?"block":"none";
 }
 function toggleLayer(k){
   LAYERS[k]=!LAYERS[k];
@@ -618,6 +636,7 @@ $("tglPlane").onclick=()=>toggleLayer("plane");
 function togglePlace(btn,layer,buildFn){
   const on=btn.classList.toggle("on");btn.setAttribute("aria-pressed",on);
   if(on){if(buildFn)buildFn();layer.addTo(map);}else map.removeLayer(layer);
+  renderLegend();
 }
 $("tglStation").onclick=function(){togglePlace(this,stationLayer,buildStations);};
 $("tglPort").onclick=function(){togglePlace(this,portLayer,null);};
@@ -625,8 +644,8 @@ $("tglAirport").onclick=function(){togglePlace(this,airportLayer,null);};
 $("btnID").onclick=()=>map.setView([-2.5,118],5);
 $("btnLoc").onclick=()=>map.locate({setView:true,maxZoom:10});
 $("btnRefresh").onclick=()=>{refreshTrains();loadShips();loadPlanes();refreshPoly();};
-function openSide(){$("side").classList.add("open");$("backdrop").classList.add("on");$("side").scrollTop=0;$("hintBar").style.display="none";}
-function closeSide(){$("side").classList.remove("open");$("backdrop").classList.remove("on");}
+function openSide(){$("side").classList.add("open");$("backdrop").classList.add("on");$("side").scrollTop=0;$("hintBar").style.display="none";$("zoomChip").style.display="none";$("zoomHint").style.display="none";}
+function closeSide(){$("side").classList.remove("open");$("backdrop").classList.remove("on");$("zoomChip").style.display="block";refreshPoly();}
 $("menuBtn").onclick=openSide;$("closeSide").onclick=closeSide;$("backdrop").onclick=closeSide;
 $("komAllOn").onclick=()=>{for(const c of POLY_LAYERS){polyState[c.key].on=true;polyState[c.key].group.addTo(map);}for(const k in pointState){pointState[k].on=true;buildPointLayer(k);pointState[k].group.addTo(map);}renderKomBtns();refreshPoly();};
 $("komAllOff").onclick=()=>{for(const c of POLY_LAYERS){polyState[c.key].on=false;map.removeLayer(polyState[c.key].group);}for(const k in pointState){pointState[k].on=false;map.removeLayer(pointState[k].group);}renderKomBtns();refreshPoly();};

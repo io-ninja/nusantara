@@ -488,7 +488,7 @@ function mergePlanes(lists) {
 // ---------- server ----------
 function sendJson(res, obj, code = 200) {
   const body = Buffer.from(JSON.stringify(obj));
-  res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store", "Content-Length": body.length });
+  res.writeHead(code, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store", "Content-Length": body.length });
   res.end(body);
 }
 function sendHtml(res, file) {

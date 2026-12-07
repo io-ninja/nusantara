@@ -91,31 +91,31 @@ internet ke layanan ArcGIS. **Satu repo, satu kesatuan:** frontend + backend
 (proxy) + konfigurasi nginx semuanya ada di repo ini — NUSANTARA tidak bergantung
 pada repo atau proxy SEPOOR/SEGARA/ANGKASA/KOMODITAS.
 
-## Jalan di lokal (Mac/PC, tanpa install apa pun)
-Butuh Python 3 saja (sudah bawaan macOS). Di folder hasil unzip, **satu perintah**:
-```bash
-python3 proxy/proxy.py
-```
-Lalu buka http://localhost:8094 di browser. Backend-nya juga menyajikan frontend
-(`index.html`, 1 file) — jadi nggak perlu server lain. (Alternatif: `run-local.py`
-menyajikan frontend di :8084 dan meneruskan `/api/*` ke backend, seperti nginx di
-VPS.)
+## Jalan di lokal (Mac/PC)
+**Cara paling gampang — buka langsung file-nya:** double-click `index.html` di
+folder hasil unzip. Halaman akan jalan di browser (alamat `file://...`): kereta
++ titik komoditas langsung tampil dari data yang ter-embed, dan kapal/pesawat
+diambil dari `https://nusantara.i-o.my.id/api/*` (backend mengizinkan CORS). Yang
+dibutuhkan hanya internet — tidak perlu menjalankan server apa pun. Kalau
+dibuka lewat `http(s)` (mis. dari situsnya sendiri), halaman otomatis memakai
+jalur relatif (same-origin).
 
-**Kalau Python tidak jalan di komputermu, pakai Node.js** (tanpa install library):
+**Alternatif — jalankan server lokal** (kalau mau semua data lewat mesin sendiri):
 ```bash
-node server.js
+python3 proxy/proxy.py   # lalu buka http://localhost:8094
+# atau, kalau Python tidak jalan:
+node server.js           # lalu buka http://localhost:8094 (Node 18+)
 ```
-Lalu buka http://localhost:8094. `server.js` adalah versi Node dari `proxy/proxy.py`
-— backend + frontend dalam satu proses, sama persis perilakunya. Butuh Node 18+
-(cek dengan `node --version`).
+`server.js` adalah versi Node dari `proxy/proxy.py` — backend + frontend dalam
+satu proses, sama persis perilakunya. `run-local.py` adalah alternatif lain
+(frontend di :8084, meneruskan `/api/*` ke backend, seperti nginx di VPS).
 
-**Kenapa tidak bisa buka file HTML-nya langsung?** Kalau `index.html` dibuka
-langsung (alamatnya `file://...`), browser memblokir halaman itu mengambil data
-dari `/api/*` — data kapal/pesawat tidak akan muncul dan peta terlihat kosong/
-terkunci. Halaman harus disajikan lewat `http://localhost` (pakai salah satu
-perintah di atas). Catatan: data kapal dari MarineTraffic kemungkinan tidak muncul
-di lokal (endpoint itu hanya bisa diakses dari IP VPS) — kapal tetap muncul dari
-Open Waters + PELNI.
+**Kenapa sebelumnya tidak bisa buka file langsung?** Browser memblokir halaman
+`file://` mengambil data dari `/api/*` (jalur relatif, tidak ada server). Sekarang
+halaman memakai URL absolut ke backend publik saat dibuka sebagai file, dan
+backend mengirim header `Access-Control-Allow-Origin: *`. Catatan: data kapal
+dari MarineTraffic kemungkinan tidak muncul di lokal (endpoint itu hanya bisa
+diakses dari IP VPS) — kapal tetap muncul dari Open Waters + PELNI.
 
 ## Nambah fitur / layer baru
 Gampang — tiap layer punya pola yang sama (toggle → ambil data → gambar marker →
