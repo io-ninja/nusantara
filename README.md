@@ -23,6 +23,9 @@ Datasets are read from the local SEPOOR/KOMODITAS data folders (not in this repo
 ## Run
 Serve `index.html` statically, with `/api/ships` + `/api/ports` proxied to the SEGARA proxy and `/api/planes` + `/api/airports` to the ANGKASA proxy (see `default.conf`). Trains and commodity points work fully offline from the embedded payloads; commodity polygons need internet access to BIG/Kementan ArcGIS services.
 
+## Download
+- Source bundle (v1.1, ZIP): [nusantara-source-v1.1.zip](https://drive.google.com/file/d/1xaOl4GMCWzE68_cmppVdnoizUl9lnpm3/view?usp=drivesdk) (Google Drive)
+
 ## Sources
 - Trains: GAPEKA schedule dataset; live GPS aggregate via 168Railway realtime feed.
 - Ships: MarineTraffic public map, Open Waters AIS, PELNI via jadwalkapal.id; ports from BMKG.
