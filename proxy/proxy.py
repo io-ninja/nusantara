@@ -6,7 +6,7 @@ BMKG) dan ANGKASA (Flightradar24 + OpenSky + adsb.fi + adsb.lol + OurAirports),
 digabung dalam satu proses supaya NUSANTARA tidak bergantung pada proxy SEGARA
 (:8092) maupun ANGKASA (:8093). Perubahan di proxy asal TIDAK otomatis masuk ke
 sini — sinkronkan manual bila perlu. Pemakaian pribadi."""
-import json, math, time, threading, urllib.request, urllib.parse, http.cookiejar, re
+import json, math, os, time, threading, urllib.request, urllib.parse, http.cookiejar, re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -428,11 +428,31 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+    def send_html(self, path):
+        try:
+            with open(path, "rb") as f:
+                body = f.read()
+        except OSError:
+            self.send_response(404)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
         try:
-            if u.path == "/api/ships":
+            if u.path in ("/", "/index.html"):
+                # Sajikan frontend (1 file) langsung dari backend — untuk jalan
+                # lokal cukup: python3 proxy/proxy.py, buka http://localhost:8094/
+                # Di VPS, nginx yang menyajikan index.html; rute ini tidak dipakai.
+                idx = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "index.html")
+                self.send_html(os.path.normpath(idx))
+            elif u.path == "/api/ships":
                 bbox = [float(v) for v in q["bbox"][0].split(",")]
                 zoom = float(q.get("z", ["6"])[0])
                 self.send_json(merge_ships(bbox, zoom))

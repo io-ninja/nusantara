@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Jalankan NUSANTARA di lokal (Mac/PC) — tanpa nginx, tanpa install apa pun.
+"""Jalankan NUSANTARA di lokal (Mac/PC) — alternatif.
 
-Cara pakai (dua terminal, di folder hasil unzip):
-  Terminal 1:  python3 proxy/proxy.py     # backend, di 127.0.0.1:8094
-  Terminal 2:  python3 run-local.py       # frontend, di http://localhost:8084
+Cara paling gampang sekarang: cukup jalankan backend-nya saja, karena
+proxy/proxy.py juga menyajikan frontend di http://localhost:8094/ :
+  python3 proxy/proxy.py
 
-File ini menyajikan index.html + meneruskan /api/* ke backend di :8094,
-persis seperti yang dilakukan nginx di VPS (lihat default.conf).
+File ini hanya alternatif bila frontend mau jalan di port :8084 (menyajikan
+index.html + meneruskan /api/* ke backend), seperti nginx di VPS.
 Python 3.7+ saja, tanpa dependensi tambahan."""
 import http.server
 import os
