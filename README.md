@@ -91,6 +91,20 @@ internet ke layanan ArcGIS. **Satu repo, satu kesatuan:** frontend + backend
 (proxy) + konfigurasi nginx semuanya ada di repo ini — NUSANTARA tidak bergantung
 pada repo atau proxy SEPOOR/SEGARA/ANGKASA/KOMODITAS.
 
+## Jalan di lokal (Mac/PC, tanpa install apa pun)
+Butuh Python 3 saja (sudah bawaan macOS). Di folder hasil unzip, dua terminal:
+```bash
+# Terminal 1 — backend (kapal + pesawat) di 127.0.0.1:8094
+python3 proxy/proxy.py
+
+# Terminal 2 — frontend di http://localhost:8084
+python3 run-local.py
+```
+Lalu buka http://localhost:8084 di browser. `run-local.py` menyajikan `index.html`
+dan meneruskan `/api/*` ke backend, persis seperti nginx di VPS. Catatan: data kapal
+dari MarineTraffic kemungkinan tidak muncul di lokal (endpoint itu hanya bisa
+diakses dari IP VPS) — kapal tetap muncul dari Open Waters + PELNI.
+
 ## Nambah fitur / layer baru
 Gampang — tiap layer punya pola yang sama (toggle → ambil data → gambar marker →
 panel detail → legenda). Langkah lengkapnya ada di
