@@ -1,0 +1,536 @@
+#!/usr/bin/env node
+/**
+ * NUSANTARA server (Node.js) — alternatif dari proxy/proxy.py (Python).
+ *
+ * Satu file, tanpa dependensi (Node 18+ saja, pakai fetch bawaan).
+ * Menjalankan backend kapal + pesawat DAN menyajikan frontend (index.html).
+ *
+ * Cara pakai (di folder hasil unzip):
+ *   node server.js
+ * Lalu buka http://localhost:8094 di browser.
+ *
+ * Salinan logika dari proxy/proxy.py: MarineTraffic + Open Waters + PELNI +
+ * BMKG (kapal), Flightradar24 + OpenSky + adsb.fi + adsb.lol + OurAirports
+ * (pesawat). Pemakaian pribadi.
+ */
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+
+const PORT = process.env.PORT ? Number(process.env.PORT) : 8094;
+
+const UA =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const UA_PLANE =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
+const MT_REF =
+  "https://www.marinetraffic.com/en/ais/home/centerx:116.0/centery:-6.7/zoom:6";
+const MT_HEADERS = {
+  "User-Agent": UA,
+  Accept: "application/json, text/javascript, */*; q=0.01",
+  "X-Requested-With": "XMLHttpRequest",
+  "Sec-Fetch-Dest": "empty",
+  "Sec-Fetch-Mode": "cors",
+  "Sec-Fetch-Site": "same-origin",
+  Referer: MT_REF,
+};
+const TYPE_MAP = {
+  0: ["unknown", "Tidak Diketahui"],
+  1: ["other", "Lainnya"],
+  2: ["fishing", "Nelayan"],
+  3: ["tug", "Tunda & Khusus"],
+  4: ["hsc", "Kapal Cepat"],
+  6: ["passenger", "Penumpang"],
+  7: ["cargo", "Kargo"],
+  8: ["tanker", "Tanker"],
+  9: ["pleasure", "Pesiar"],
+};
+const FR24 = "https://data-cloud.flightradar24.com/zones/fcgi/feed.js";
+const OSKY = "https://opensky-network.org/api/states/all";
+const ADSBFI = "https://opendata.adsb.fi/api/v3/lat/{lat}/lon/{lon}/dist/250";
+const ADSBLOL = "https://api.adsb.lol/v2/lat/{lat}/lon/{lon}/dist/250";
+const AIRPORTS_CSV =
+  "https://davidmegginson.github.io/ourairports-data/airports.csv";
+
+// ---------- cache ----------
+const cache = new Map(); // key -> {ts, val}
+function cached(key, ttlSec, fn) {
+  const now = Date.now() / 1000;
+  const hit = cache.get(key);
+  if (hit && now - hit.ts < ttlSec) return hit.val;
+  return Promise.resolve(fn()).then((val) => {
+    cache.set(key, { ts: now, val });
+    return val;
+  });
+}
+
+const planeCache = new Map(); // url -> {ts, data}
+async function pfetch(url, headers, ttlSec = 30, timeoutMs = 20000) {
+  const now = Date.now() / 1000;
+  const hit = planeCache.get(url);
+  if (hit && now - hit.ts < ttlSec) return hit.data;
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), timeoutMs);
+    const res = await fetch(url, { headers: headers || { "User-Agent": UA_PLANE }, signal: ctrl.signal });
+    clearTimeout(t);
+    const data = Buffer.from(await res.arrayBuffer());
+    planeCache.set(url, { ts: now, data });
+    return data;
+  } catch {
+    return hit ? hit.data : null;
+  }
+}
+async function pjfetch(url, headers, ttlSec = 30) {
+  const raw = await pfetch(url, headers, ttlSec);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw.toString("utf-8"));
+  } catch {
+    return null;
+  }
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- MarineTraffic ----------
+let mtCookies = "";
+let mtWarmedAt = 0;
+async function mtWarm() {
+  if (Date.now() / 1000 - mtWarmedAt < 600) return;
+  try {
+    const res = await fetch(MT_REF, { headers: { "User-Agent": UA } });
+    const setCookie = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
+    if (setCookie.length) mtCookies = setCookie.map((c) => c.split(";")[0]).join("; ");
+    await res.arrayBuffer();
+    mtWarmedAt = Date.now() / 1000;
+  } catch {}
+}
+async function mtFetchTile(z, x, y) {
+  return cached(`mt:${z}:${x}:${y}`, 45, async () => {
+    await mtWarm();
+    const url = `https://www.marinetraffic.com/getData/get_data_json_4/z:${z}/X:${x}/Y:${y}/station:0`;
+    const headers = { ...MT_HEADERS };
+    if (mtCookies) headers.Cookie = mtCookies;
+    try {
+      const res = await fetch(url, { headers });
+      const setCookie = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
+      if (setCookie.length) mtCookies = setCookie.map((c) => c.split(";")[0]).join("; ");
+      const d = await res.json();
+      return (d.data && d.data.rows) || [];
+    } catch {
+      mtWarmedAt = 0;
+      return [];
+    }
+  });
+}
+function tileXy(lat, lon, z) {
+  const n = 2 ** Math.max(z - 1, 0);
+  const x = Math.floor(((lon + 180) / 360) * n);
+  const latr = Math.max(Math.min(lat, 85), -85) * (Math.PI / 180);
+  const y = Math.floor(((1 - Math.log(Math.tan(latr) + 1 / Math.cos(latr)) / Math.PI) / 2) * n);
+  return [Math.max(0, Math.min(x, n - 1)), Math.max(0, Math.min(y, n - 1))];
+}
+async function mtShips(bbox, zoom) {
+  const [latmin, lonmin, latmax, lonmax] = bbox;
+  let z = Math.max(4, Math.min(Math.floor(zoom), 12));
+  let tiles;
+  for (;;) {
+    const [x0, y1] = tileXy(latmin, lonmin, z);
+    const [x1, y0] = tileXy(latmax, lonmax, z);
+    tiles = [];
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) tiles.push([x, y]);
+    if (tiles.length <= 20 || z <= 3) break;
+    z--;
+  }
+  const ships = {};
+  for (const [x, y] of tiles) {
+    const rows = await mtFetchTile(z, x, y);
+    for (const r of rows) {
+      const lat = parseFloat(r.LAT);
+      const lon = parseFloat(r.LON);
+      if (Number.isNaN(lat) || Number.isNaN(lon)) continue;
+      if (!(latmin - 0.5 <= lat && lat <= latmax + 0.5 && lonmin - 0.5 <= lon && lon <= lonmax + 0.5)) continue;
+      const sid = String(r.SHIP_ID || `${r.SHIPNAME}:${lat}:${lon}`);
+      const [cat, label] = TYPE_MAP[String(r.SHIPTYPE)] || ["unknown", "Tidak Diketahui"];
+      const num = (v, div = 1) => {
+        const n = parseFloat(v);
+        return Number.isNaN(n) ? null : n / div;
+      };
+      ships[sid] = {
+        id: "mt:" + sid,
+        name: (r.SHIPNAME || "").trim() || "(tanpa nama)",
+        lat, lon,
+        sog: num(r.SPEED, 10),
+        cog: num(r.COURSE),
+        heading: num(r.HEADING),
+        type: cat, typeLabel: label,
+        flag: r.FLAG,
+        dest: (r.DESTINATION || "").trim() || null,
+        length: num(r.LENGTH), width: num(r.WIDTH), dwt: num(r.DWT),
+        elapsedMin: num(r.ELAPSED),
+        mmsi: null,
+        sources: ["MarineTraffic"],
+      };
+    }
+  }
+  return ships;
+}
+
+// ---------- Open Waters AIS ----------
+async function owFetchChunk(bbox) {
+  return cached(`ow:${bbox}`, 45, async () => {
+    const [latmin, lonmin, latmax, lonmax] = bbox;
+    const url = "https://ais.openwaters.io/v1/vessels?" + new URLSearchParams({ bbox: `${latmin},${lonmin},${latmax},${lonmax}` });
+    try {
+      const res = await fetch(url, { headers: { "User-Agent": UA } });
+      const d = await res.json();
+      return d.features || [];
+    } catch {
+      return [];
+    }
+  });
+}
+async function owShips(bbox) {
+  const [latmin, lonmin, latmax, lonmax] = bbox;
+  const chunks = [];
+  for (let la = latmin; la < latmax; la += 8)
+    for (let lo = lonmin; lo < lonmax; lo += 8)
+      chunks.push([la, lo, Math.min(la + 8, latmax), Math.min(lo + 8, lonmax)]);
+  const ships = {};
+  for (const c of chunks.slice(0, 12)) {
+    for (const f of await owFetchChunk(c)) {
+      const p = f.properties || {};
+      const coords = (f.geometry || {}).coordinates || [null, null];
+      if (coords[0] == null || !p.mmsi) continue;
+      const mmsi = String(p.mmsi);
+      let elapsed = null;
+      if (p.seen) {
+        const t = Date.parse(p.seen);
+        if (!Number.isNaN(t)) elapsed = Math.max(0, (Date.now() - t) / 60000);
+      }
+      ships[mmsi] = {
+        id: "ow:" + mmsi,
+        name: (p.name || "").trim() || "(tanpa nama)",
+        lat: coords[1], lon: coords[0],
+        sog: p.sog, cog: p.cog, heading: p.heading,
+        type: "unknown", typeLabel: "Tidak Diketahui",
+        flag: p.flag,
+        dest: (p.destination || "").trim() || null,
+        length: p.length, width: p.width, dwt: null,
+        elapsedMin: elapsed, mmsi,
+        sources: ["Open Waters AIS"],
+        callsign: p.callsign, draught: p.draught,
+      };
+    }
+  }
+  return ships;
+}
+
+// ---------- PELNI ----------
+async function pelniShips() {
+  const raw = await cached("pelni", 120, async () => {
+    try {
+      const res = await fetch("https://jadwalkapal.id/api/live/", { headers: { "User-Agent": UA } });
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
+    } catch {
+      return [];
+    }
+  });
+  const ships = {};
+  for (const p of raw) {
+    if (p.lat == null || !p.mmsi) continue;
+    const mmsi = String(p.mmsi);
+    ships[mmsi] = {
+      id: "pelni:" + mmsi,
+      name: "KM " + (p.name || "").trim(),
+      lat: p.lat, lon: p.lon,
+      sog: p.sog, cog: p.cog, heading: null,
+      type: "passenger", typeLabel: "Penumpang (PELNI)",
+      flag: "ID", dest: null, length: null, width: null, dwt: null,
+      elapsedMin: p.ais_age_seconds ? p.ais_age_seconds / 60 : p.age_min,
+      mmsi,
+      sources: ["PELNI (jadwalkapal.id)"],
+      pelni: { status: p.status, detail: p.detail, fresh: p.ais_fresh, track: (p.track || {}).points },
+    };
+  }
+  return ships;
+}
+
+// ---------- BMKG ports ----------
+async function ports() {
+  return cached("ports", 86400, async () => {
+    try {
+      const res = await fetch("https://dataweb.bmkg.go.id/maritim/fisp/multi-api/wilpro_wport_en-id.json", { headers: { "User-Agent": UA } });
+      const d = await res.json();
+      const out = [];
+      for (const f of d.features || []) {
+        const g = f.geometry || {};
+        if (g.type !== "Point") continue;
+        const c = g.coordinates || [null, null];
+        if (c[0] == null) continue;
+        const props = f.properties || {};
+        let name = props.name || props.Name || props.nama || props.NAME || "Pelabuhan";
+        if (typeof name === "object") name = name.id || name.en || "Pelabuhan";
+        out.push({ name: String(name), lat: c[1], lon: c[0] });
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  });
+}
+
+// ---------- merge kapal ----------
+function normName(n) {
+  return (n || "").toUpperCase().replace(/^(KM|MV|MT|TB|KLM|KMN|SV|PSV|MV\.|KM\.)[\s.\-]*/, "").replace(/[^A-Z0-9]/g, "");
+}
+function distKm(a, b) {
+  const R = 6371;
+  const dlat = ((b.lat - a.lat) * Math.PI) / 180;
+  const dlon = ((b.lon - a.lon) * Math.PI) / 180;
+  const h =
+    Math.sin(dlat / 2) ** 2 +
+    Math.cos((a.lat * Math.PI) / 180) * Math.cos((b.lat * Math.PI) / 180) * Math.sin(dlon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+async function mergeShips(bbox, zoom) {
+  const mt = await mtShips(bbox, zoom);
+  const ow = await owShips(bbox);
+  const pelni = await pelniShips();
+  const byName = {};
+  for (const s of Object.values(mt)) (byName[normName(s.name)] = byName[normName(s.name)] || []).push(s);
+  const findMatch = (ship, maxKm) => {
+    for (const cand of byName[normName(ship.name)] || []) if (distKm(ship, cand) <= maxKm) return cand;
+    return null;
+  };
+  const merged = { ...mt };
+  for (const [mmsi, s] of Object.entries(ow)) {
+    const m = findMatch(s, 3);
+    if (m) {
+      m.mmsi = mmsi;
+      m.sources = [...new Set([...m.sources, ...s.sources])];
+      if (s.elapsedMin != null && (m.elapsedMin == null || s.elapsedMin < m.elapsedMin)) {
+        m.lat = s.lat; m.lon = s.lon; m.elapsedMin = s.elapsedMin;
+        if (s.sog != null) m.sog = s.sog;
+        if (s.cog != null) m.cog = s.cog;
+      }
+    } else {
+      merged[s.id] = s;
+      (byName[normName(s.name)] = byName[normName(s.name)] || []).push(s);
+    }
+  }
+  const [latmin, lonmin, latmax, lonmax] = bbox;
+  const byMmsi = {};
+  for (const s of Object.values(merged)) if (s.mmsi) byMmsi[s.mmsi] = s;
+  for (const [mmsi, s] of Object.entries(pelni)) {
+    if (!(latmin - 1 <= s.lat && s.lat <= latmax + 1 && lonmin - 1 <= s.lon && s.lon <= lonmax + 1)) continue;
+    const m = byMmsi[mmsi] || findMatch(s, 25);
+    if (m) {
+      m.mmsi = mmsi;
+      m.pelni = s.pelni;
+      m.type = "passenger"; m.typeLabel = "Penumpang (PELNI)";
+      m.sources = [...new Set([...m.sources, ...s.sources])];
+    } else merged[s.id] = s;
+  }
+  let ships = Object.values(merged);
+  ships.sort((a, b) => (a.elapsedMin == null) - (b.elapsedMin == null) || (a.elapsedMin || 0) - (b.elapsedMin || 0));
+  const total = ships.length;
+  const truncated = total > 3000;
+  if (truncated) {
+    const pelniOut = ships.filter((s) => "pelni" in s);
+    const rest = ships.filter((s) => !("pelni" in s)).slice(0, 3000 - pelniOut.length);
+    ships = [...pelniOut, ...rest];
+  }
+  return { ships, total, truncated, sources: { MarineTraffic: Object.keys(mt).length, "Open Waters AIS": Object.keys(ow).length, PELNI: Object.keys(pelni).length }, ts: Math.floor(Date.now() / 1000) };
+}
+
+// ---------- pesawat ----------
+async function fr24(bbox) {
+  const [n, s, w, e] = bbox;
+  const url = `${FR24}?bounds=${n},${s},${w},${e}&faa=1&satellite=1&mlat=1&flarm=1&adsb=1&gnd=1&air=1&vehicles=0&estimated=1&maxage=14400&gliders=1&stats=0&ems=1`;
+  const d = await pjfetch(url, { "User-Agent": UA_PLANE, Referer: "https://www.flightradar24.com/" }, 10);
+  const out = [];
+  if (!d || typeof d !== "object") return out;
+  for (const [k, v] of Object.entries(d)) {
+    if (["full_count", "version", "stats"].includes(k) || !Array.isArray(v) || v.length < 19) continue;
+    out.push({
+      hex: String(v[0]).toLowerCase(), lat: v[1], lon: v[2], track: v[3],
+      alt_ft: v[4], gs_kt: v[5], squawk: v[6] || "", type: v[8] || "",
+      reg: v[9] || "", ts: v[10], origin: v[11] || "", dest: v[12] || "",
+      flight: v[13] || "", on_ground: Boolean(v[14]), vrate_fpm: v[15] || 0,
+      callsign: (v[16] || "").trim(), airline: v[18] || "", source: "Flightradar24",
+    });
+  }
+  return out;
+}
+async function opensky(bbox) {
+  const [n, s, w, e] = bbox;
+  const url = `${OSKY}?lamin=${s}&lomin=${w}&lamax=${n}&lomax=${e}`;
+  const d = await pjfetch(url, undefined, 900);
+  const out = [];
+  if (!d) return out;
+  for (const x of d.states || []) {
+    if (x[5] == null || x[6] == null) continue;
+    const altM = x[13] != null ? x[13] : x[7];
+    out.push({
+      hex: String(x[0]).toLowerCase(), lat: x[6], lon: x[5],
+      track: x[10], alt_ft: altM != null ? Math.round(altM * 3.28084) : null,
+      gs_kt: x[9] != null ? Math.round(x[9] * 1.94384 * 10) / 10 : null,
+      squawk: x[14] || "", type: "", reg: "", ts: x[4] || x[3],
+      origin: "", dest: "", flight: "", on_ground: Boolean(x[8]),
+      vrate_fpm: x[11] != null ? Math.round(x[11] * 196.85) : 0,
+      callsign: (x[1] || "").trim(), airline: "", source: "OpenSky",
+    });
+  }
+  return out;
+}
+async function readsbGrid(base, bbox, source, ttlSec) {
+  const [n, s, w, e] = bbox;
+  const pts = [];
+  for (let lat = s + 1.75; lat < n; lat += 3.5)
+    for (let lon = w + 1.75; lon < e; lon += 3.5)
+      pts.push([Math.round(lat * 100) / 100, Math.round(lon * 100) / 100]);
+  if (!pts.length) pts.push([Math.round(((n + s) / 2) * 100) / 100, Math.round(((w + e) / 2) * 100) / 100]);
+  if (pts.length > 16) return [];
+  const out = [];
+  for (const [la, lo] of pts) {
+    const d = await pjfetch(base.replace("{lat}", la).replace("{lon}", lo), undefined, ttlSec);
+    if (!d) continue;
+    for (const a of d.ac || []) {
+      if (a.lat == null || a.lon == null) continue;
+      const alt = a.alt_baro;
+      out.push({
+        hex: String(a.hex || "").toLowerCase(), lat: a.lat, lon: a.lon,
+        track: a.track, alt_ft: typeof alt === "number" ? alt : 0,
+        gs_kt: a.gs, squawk: a.squawk || "", type: a.t || "",
+        reg: a.r || "", ts: Math.floor(Date.now() / 1000 - (a.seen_pos || 0)),
+        origin: "", dest: "", flight: "", on_ground: alt === "ground",
+        vrate_fpm: a.baro_rate || 0,
+        callsign: (a.flight || "").trim(), airline: "", source,
+      });
+    }
+    await sleep(150);
+  }
+  return out;
+}
+function parseCsv(text) {
+  const rows = [];
+  let row = [], cur = "", inQ = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inQ) {
+      if (c === '"') {
+        if (text[i + 1] === '"') { cur += '"'; i++; } else inQ = false;
+      } else cur += c;
+    } else if (c === '"') inQ = true;
+    else if (c === ",") { row.push(cur); cur = ""; }
+    else if (c === "\n" || c === "\r") {
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      row.push(cur); cur = "";
+      if (row.length > 1 || row[0] !== "") rows.push(row);
+      row = [];
+    } else cur += c;
+  }
+  if (cur !== "" || row.length) { row.push(cur); rows.push(row); }
+  return rows;
+}
+async function airports() {
+  const raw = await pfetch(AIRPORTS_CSV, undefined, 86400, 30000);
+  if (!raw) return [];
+  const rows = parseCsv(raw.toString("utf-8"));
+  if (!rows.length) return [];
+  const head = rows[0];
+  const idx = (name) => head.indexOf(name);
+  const out = [];
+  for (const r of rows.slice(1)) {
+    if (r[idx("iso_country")] !== "ID") continue;
+    if (!["large_airport", "medium_airport"].includes(r[idx("type")])) continue;
+    const lat = parseFloat(r[idx("latitude_deg")]);
+    const lon = parseFloat(r[idx("longitude_deg")]);
+    if (Number.isNaN(lat) || Number.isNaN(lon)) continue;
+    out.push({
+      icao: r[idx("ident")], iata: r[idx("iata_code")] || "",
+      name: r[idx("name")], city: r[idx("municipality")] || "",
+      lat, lon, type: r[idx("type")],
+    });
+  }
+  return out;
+}
+function mergePlanes(lists) {
+  const best = {};
+  for (const lst of lists) {
+    for (const p of lst) {
+      const h = p.hex;
+      if (!h) continue;
+      const cur = best[h];
+      if (!cur) {
+        p.sources = [p.source];
+        best[h] = p;
+      } else {
+        if (!cur.sources.includes(p.source)) cur.sources.push(p.source);
+        if ((p.ts || 0) > (cur.ts || 0)) {
+          const keepSrc = cur.sources;
+          for (const f of ["origin", "dest", "flight", "airline", "reg", "type"])
+            if (!p[f] && cur[f]) p[f] = cur[f];
+          p.sources = keepSrc;
+          best[h] = p;
+        } else {
+          for (const f of ["origin", "dest", "flight", "airline", "reg", "type"])
+            if (!cur[f] && p[f]) cur[f] = p[f];
+        }
+      }
+    }
+  }
+  return Object.values(best);
+}
+
+// ---------- server ----------
+function sendJson(res, obj, code = 200) {
+  const body = Buffer.from(JSON.stringify(obj));
+  res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store", "Content-Length": body.length });
+  res.end(body);
+}
+function sendHtml(res, file) {
+  fs.readFile(file, (err, body) => {
+    if (err) { res.writeHead(404); res.end(); return; }
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Length": body.length });
+    res.end(body);
+  });
+}
+const server = http.createServer(async (req, res) => {
+  try {
+    const u = new URL(req.url, "http://localhost");
+    const q = u.searchParams;
+    if (u.pathname === "/" || u.pathname === "/index.html") {
+      return sendHtml(res, path.join(__dirname, "index.html"));
+    }
+    if (u.pathname === "/api/ships") {
+      const bbox = q.get("bbox").split(",").map(Number);
+      const zoom = Number(q.get("z") || 6);
+      return sendJson(res, await mergeShips(bbox, zoom));
+    }
+    if (u.pathname === "/api/ports") return sendJson(res, { ports: await ports() });
+    if (u.pathname === "/api/airports") return sendJson(res, { airports: await airports() });
+    if (u.pathname === "/api/planes") {
+      let s, w, n, e;
+      try { [s, w, n, e] = q.get("bbox").split(",").map(Number); }
+      catch { [s, w, n, e] = [-11, 95, 6, 141]; }
+      const bbox = [n, s, w, e];
+      const lists = [await fr24(bbox), await opensky(bbox), await readsbGrid(ADSBFI, bbox, "adsb.fi", 45)];
+      if (n - s <= 14 && e - w <= 14) lists.push(await readsbGrid(ADSBLOL, bbox, "adsb.lol", 90));
+      const planes = mergePlanes(lists);
+      const counts = {};
+      ["Flightradar24", "OpenSky", "adsb.fi", "adsb.lol"].forEach((name, i) => (counts[name] = lists[i] ? lists[i].length : 0));
+      return sendJson(res, { planes, total: planes.length, sources: counts, ts: Math.floor(Date.now() / 1000) });
+    }
+    if (u.pathname === "/health") return sendJson(res, { ok: true, proxy: "nusantara-node" });
+    return sendJson(res, { error: "not found" }, 404);
+  } catch (e) {
+    return sendJson(res, { error: String(e) }, 500);
+  }
+});
+server.listen(PORT, "127.0.0.1", () => {
+  console.log(`NUSANTARA lokal (Node): http://localhost:${PORT}`);
+  console.log("Buka URL itu di browser — frontend + backend jalan dari satu proses ini.");
+});

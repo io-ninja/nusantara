@@ -18,6 +18,8 @@ A single static `index.html` (built from `template.html` by `build.py`) embeds t
 - `build.py` — embeds the two payloads into `template.html`, writes `index.html` (~1.15 MB).
 - `index.html` — build output, deployed as-is.
 - `proxy/proxy.py` — NUSANTARA's own backend (ships + planes, stdlib only). Standalone copy of the SEGARA + ANGKASA proxy logic; runs as systemd service `nusantara-proxy` on 127.0.0.1:8094. Changes in the SEGARA/ANGKASA proxies do NOT flow here — sync manually if needed.
+- `server.js` — the same backend + frontend server in Node.js (no dependencies, Node 18+). For local runs where Python is unavailable: `node server.js` → http://localhost:8094. Keep in sync with `proxy/proxy.py` when the backend logic changes.
+- `run-local.py` — local alternative: serves the frontend on :8084 and forwards `/api/*` to the backend (like nginx on the VPS). No longer the primary local path (the backend serves the frontend itself).
 - `default.conf` — nginx config (port 8084 + all `/api/*` → 127.0.0.1:8094).
 - `cf_add_nusantara.js` — Cloudflare Tunnel/DNS helper. Local only, gitignored (contains zone/tunnel IDs).
 

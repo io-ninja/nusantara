@@ -99,9 +99,23 @@ python3 proxy/proxy.py
 Lalu buka http://localhost:8094 di browser. Backend-nya juga menyajikan frontend
 (`index.html`, 1 file) — jadi nggak perlu server lain. (Alternatif: `run-local.py`
 menyajikan frontend di :8084 dan meneruskan `/api/*` ke backend, seperti nginx di
-VPS.) Catatan: data kapal dari MarineTraffic kemungkinan tidak muncul di lokal
-(endpoint itu hanya bisa diakses dari IP VPS) — kapal tetap muncul dari Open Waters
-+ PELNI.
+VPS.)
+
+**Kalau Python tidak jalan di komputermu, pakai Node.js** (tanpa install library):
+```bash
+node server.js
+```
+Lalu buka http://localhost:8094. `server.js` adalah versi Node dari `proxy/proxy.py`
+— backend + frontend dalam satu proses, sama persis perilakunya. Butuh Node 18+
+(cek dengan `node --version`).
+
+**Kenapa tidak bisa buka file HTML-nya langsung?** Kalau `index.html` dibuka
+langsung (alamatnya `file://...`), browser memblokir halaman itu mengambil data
+dari `/api/*` — data kapal/pesawat tidak akan muncul dan peta terlihat kosong/
+terkunci. Halaman harus disajikan lewat `http://localhost` (pakai salah satu
+perintah di atas). Catatan: data kapal dari MarineTraffic kemungkinan tidak muncul
+di lokal (endpoint itu hanya bisa diakses dari IP VPS) — kapal tetap muncul dari
+Open Waters + PELNI.
 
 ## Nambah fitur / layer baru
 Gampang — tiap layer punya pola yang sama (toggle → ambil data → gambar marker →
