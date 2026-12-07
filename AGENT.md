@@ -67,5 +67,12 @@ curl -s https://nusantara.i-o.my.id/ | grep -o "NUSANTARA v[0-9.]*"
 curl -s http://127.0.0.1:8094/health   # {"ok": true, "proxy": "nusantara"}
 ```
 
+## Docker (alternative deployment)
+`Dockerfile.proxy` (backend :8094) + `Dockerfile.web` (nginx :8084) +
+`docker-compose.yml` (host network — see the notes inside the file). This is an
+ALTERNATIVE to the live deployment above (nginx container `nusantara` +
+systemd `nusantara-proxy`); never run both at once — they share ports 8084/8094.
+`proxy.py` reads `PORT`/`HOST` from env (defaults 8094 / 127.0.0.1).
+
 ## Layer defaults (performance)
 Trains ON, planes ON, ships OFF, commodity layers OFF, places OFF. Each layer only fetches while switched on.

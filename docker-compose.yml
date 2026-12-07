@@ -1,0 +1,55 @@
+# NUSANTARA — docker compose (VPS "uy").
+#
+# Cara pakai:
+#   docker compose up -d --build
+#   docker compose logs -f
+#   curl http://127.0.0.1:8084/ ; curl http://127.0.0.1:8094/health
+#
+# PENTING — dua hal yang perlu dipahami:
+# 1. network_mode: host dipakai supaya nginx (web) bisa mencapai proxy di
+#    http://127.0.0.1:8094 persis seperti default.conf yang sekarang, dan
+#    proxy bisa mencapai internet. Tanpa ini, 127.0.0.1 di dalam container
+#    menunjuk ke container itu sendiri.
+# 2. Compose ini ALTERNATIF dari deployment yang live sekarang (container
+#    nginx `nusantara` :8084 + service systemd `nusantara-proxy` :8094) —
+#    keduanya memakai port yang sama, jadi jangan jalankan bersamaan.
+#    Kalau mau pakai compose, matikan dulu yang live:
+#      sudo nerdctl stop nusantara && sudo nerdctl rm nusantara
+#      systemctl --user stop nusantara-proxy && systemctl --user disable nusantara-proxy
+#    (dan sebaliknya kalau mau balik: docker compose down, lalu nyalakan lagi
+#    container nginx + service systemd seperti di AGENT.md.)
+
+services:
+  proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile.proxy
+    container_name: nusantara-proxy
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      PORT: "8094"
+      HOST: "127.0.0.1"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8094/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    container_name: nusantara-web
+    network_mode: host
+    restart: unless-stopped
+    depends_on:
+      proxy:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8084/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

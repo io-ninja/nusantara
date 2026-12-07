@@ -1,0 +1,17 @@
+# syntax=docker/dockerfile:1
+# NUSANTARA backend proxy — Python stdlib saja (tanpa dependensi).
+# Build: docker build -f Dockerfile.proxy -t nusantara-proxy .
+# Atau pakai docker-compose.yml (cara yang disarankan).
+#
+# Catatan: proxy.py juga menyajikan index.html untuk rute "/" — file itu
+# disalin ke /index.html supaya rute tersebut tetap jalan di dalam container.
+
+FROM python:3.14-alpine
+WORKDIR /app
+ENV PORT=8094
+ENV HOST=127.0.0.1
+COPY proxy/proxy.py ./proxy.py
+COPY index.html /index.html
+USER nobody
+EXPOSE 8094
+CMD ["python3", "proxy.py"]

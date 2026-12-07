@@ -485,4 +485,9 @@ class H(BaseHTTPRequestHandler):
             self.send_json({"error": str(e)}, 500)
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("127.0.0.1", 8094), H).serve_forever()
+    # PORT/HOST bisa diubah lewat env (dipakai Docker; default sama seperti
+    # service systemd di VPS). Jangan ubah default tanpa alasan — 127.0.0.1
+    # berarti hanya nginx/tunnel lokal yang bisa mencapai backend ini.
+    host = os.environ.get("HOST", "127.0.0.1")
+    port = int(os.environ.get("PORT", "8094"))
+    ThreadingHTTPServer((host, port), H).serve_forever()

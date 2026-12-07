@@ -110,6 +110,17 @@ node server.js           # lalu buka http://localhost:8094 (Node 18+)
 satu proses, sama persis perilakunya. `run-local.py` adalah alternatif lain
 (frontend di :8084, meneruskan `/api/*` ke backend, seperti nginx di VPS).
 
+**Docker** (alternatif deployment server, bukan untuk buka lokal biasa):
+```bash
+docker compose up -d --build   # nginx :8084 + proxy :8094, host network
+docker compose logs -f
+```
+Compose memakai `network_mode: host` supaya nginx bisa mencapai proxy di
+`127.0.0.1:8094` persis seperti `default.conf` sekarang. Ini **alternatif**
+dari deployment live (container nginx `nusantara` + service systemd
+`nusantara-proxy`) — keduanya memakai port yang sama, jangan jalankan
+bersamaan; detailnya ada di `docker-compose.yml`.
+
 **Kenapa sebelumnya tidak bisa buka file langsung?** Browser memblokir halaman
 `file://` mengambil data dari `/api/*` (jalur relatif, tidak ada server). Sekarang
 halaman memakai URL absolut ke backend publik saat dibuka sebagai file, dan
