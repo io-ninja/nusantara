@@ -3,11 +3,13 @@
  * NUSANTARA server (Node.js) — alternatif dari proxy/proxy.py (Python).
  *
  * Satu file, tanpa dependensi (Node 18+ saja, pakai fetch bawaan).
- * Menjalankan backend kapal + pesawat DAN menyajikan frontend (index.html).
+ * Menjalankan backend kapal + pesawat + bus DAN menyajikan frontend (index.html).
  * Frontend yang disajikan sudah termasuk layer Koperasi Desa Merah Putih
  * v1.3.1 (83.308 titik, embedded gzip+base64 di index.html — tidak butuh
  * endpoint API tambahan; server ini membaca index.html dari disk setiap
- * request, jadi rebuild template.html + build.py langsung tersaji).
+ * request, jadi rebuild template.html + build.py langsung tersaji) dan layer
+ * Bus MitraDarat FMS v1.4.0 (lihat bagian "Bus" di bawah — paritas penuh
+ * dengan proxy/proxy.py sejak 2026-12-08).
  *
  * Cara pakai (di folder hasil unzip):
  *   node server.js
@@ -15,7 +17,7 @@
  *
  * Salinan logika dari proxy/proxy.py: MarineTraffic + Open Waters + PELNI +
  * BMKG (kapal), Flightradar24 + OpenSky + adsb.fi + adsb.lol + OurAirports
- * (pesawat). Pemakaian pribadi.
+ * (pesawat), MitraDarat FMS (bus). Pemakaian pribadi.
  */
 const http = require("http");
 const fs = require("fs");
@@ -489,6 +491,219 @@ function mergePlanes(lists) {
   return Object.values(best);
 }
 
+// ---------- Bus — MitraDarat FMS GPS (Ditjen Hubdat / Kemenhub) ----------
+// Paritas penuh dengan bagian "Bus" di proxy/proxy.py (2026-12-08).
+// API internal/partner, tidak ada dokumentasi publik. IP VPS 43.159.43.206
+// sudah di-whitelist untuk akun ini; IP lain ditolak 401 "IP not allowed".
+// Kredensial HANYA dari env FMS_EMAIL / FMS_PASSWORD (file .env mode 600 di
+// VPS) — tidak pernah di repo, log, atau chat. Token JWT dipakai in-memory
+// saja sebagai header Authorization; tidak pernah dicetak/disimpan.
+// Token berlaku 2 jam 24 menit (8640 detik), BUKAN 24 jam.
+const FMS_BASE = "https://mitradarat-fms.dephub.go.id";
+const FMS_AUTH_URL = FMS_BASE + "/api/auth-service/auth/open/getToken";
+const FMS_API = FMS_BASE + "/api/data-integration-service/gps/v1/";
+const FMS_TOKEN_TTL_SEC = 8640; // 2 jam 24 menit
+const FMS_TOKEN_REFRESH_BEFORE_SEC = 600; // refresh 10 menit sebelum kedaluwarsa
+// Batas koordinat Indonesia — dipakai untuk mendeteksi lat/lon yang tertukar.
+const ID_LAT = [-11.0, 6.0];
+const ID_LON = [95.0, 141.0];
+
+const FMS_SERVICES = { // service: label + endpoint list/koridor/live + nama param kode
+  brt: { label: "BRT Nusantara", list: "listLayananBRT", koridor: "koridorBRT", live: "lastPositionBRT", codeParam: "brt_code", codeField: "brt_code" },
+  tbs: { label: "Teman Bus", list: "listLayananTBS", koridor: "koridorTBS", live: "lastPositionTBS", codeParam: "layanan_code", codeField: "layanan_code" },
+  kspn: { label: "KSPN", list: "listLayananKSPN", koridor: "koridorKSPN", live: "lastPositionKSPN", codeParam: "layanan_code", codeField: "layanan_code" },
+  perintis: { label: "Bus Perintis", list: "listLayananPerintis", koridor: "koridorPerintis", live: "lastPositionPerintis", codeParam: "layanan_code", codeField: "layanan_code" },
+};
+
+let fmsTokenCache = { token: null, exp: 0 }; // exp = epoch detik
+let fmsTokenInflight = null;
+
+function fmsParseExpiry(expiresIn) {
+  // expires_in getToken berbentuk 'DD-MM-YYYY HH:MM:SS' (WIB) -> epoch detik.
+  const m = /^(\d{2})-(\d{2})-(\d{4}) (\d{2}):(\d{2}):(\d{2})$/.exec(expiresIn || "");
+  if (!m) return 0;
+  const [, dd, mm, yyyy, hh, mi, ss] = m;
+  return Date.UTC(Number(yyyy), Number(mm) - 1, Number(dd), Number(hh), Number(mi), Number(ss)) / 1000 - 7 * 3600;
+}
+
+async function fmsToken(force = false) {
+  // Token Bearer FMS, di-cache; refresh ~10 menit sebelum kedaluwarsa
+  // (masa berlaku 2j24m). Satu refresh berjalan dalam satu waktu.
+  const now = Date.now() / 1000;
+  if (!force && fmsTokenCache.token && now < fmsTokenCache.exp - FMS_TOKEN_REFRESH_BEFORE_SEC) {
+    return fmsTokenCache.token;
+  }
+  if (fmsTokenInflight) return fmsTokenInflight;
+  fmsTokenInflight = (async () => {
+    const email = process.env.FMS_EMAIL;
+    const password = process.env.FMS_PASSWORD;
+    if (!email || !password) throw new Error("FMS_EMAIL / FMS_PASSWORD belum disetel di environment");
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 20000);
+    try {
+      const res = await fetch(FMS_AUTH_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": UA },
+        body: new URLSearchParams({ email, password }),
+        signal: ctrl.signal,
+      });
+      const j = await res.json();
+      const data = (j || {}).data || {};
+      if (!data.token) throw new Error(`getToken FMS tanpa token (success=${j.success})`);
+      let exp = fmsParseExpiry(data.expires_in || "");
+      if (exp <= Date.now() / 1000) exp = Date.now() / 1000 + FMS_TOKEN_TTL_SEC;
+      fmsTokenCache = { token: data.token, exp };
+      return data.token;
+    } finally {
+      clearTimeout(t);
+      fmsTokenInflight = null;
+    }
+  })();
+  return fmsTokenInflight;
+}
+
+async function fmsGet(pathName, params) {
+  // GET ke FMS GPS v1; kembalikan j.data (list/dict/null).
+  // 401 -> refresh token sekali lalu ulangi. 'Data Not Found' (data null)
+  // adalah hasil kosong yang normal, bukan error.
+  let url = FMS_API + pathName;
+  if (params) url += "?" + new URLSearchParams(params).toString();
+  for (const attempt of [false, true]) {
+    const token = await fmsToken(attempt);
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 25000);
+    try {
+      const res = await fetch(url, { headers: { Authorization: "Bearer " + token, "User-Agent": UA }, signal: ctrl.signal });
+      if (res.status === 401 && !attempt) continue;
+      if (!res.ok) throw new Error(`FMS ${pathName} HTTP ${res.status}`);
+      const j = await res.json();
+      return (j || {}).data;
+    } finally {
+      clearTimeout(t);
+    }
+  }
+  throw new Error(`FMS ${pathName} gagal setelah refresh token`);
+}
+
+function fmsFixLatLon(lat, lon) {
+  // Koreksi BUG UPSTREAM: di lastPosition BRT & Teman Bus, field latitude /
+  // longitude TERTUKAR (longitude berisi -7.x, latitude berisi 110.x). AKAP
+  // sudah benar. Deteksi dari rentang: lat Indonesia [-11, 6], lon [95, 141].
+  // Bila label terbalik, tukar kembali. Koordinat yang sudah benar lolos
+  // tanpa perubahan; yang tetap di luar Indonesia setelah ditukar dibuang.
+  lat = parseFloat(lat);
+  lon = parseFloat(lon);
+  if (Number.isNaN(lat) || Number.isNaN(lon)) return [null, null];
+  if (!(ID_LAT[0] <= lat && lat <= ID_LAT[1]) || !(ID_LON[0] <= lon && lon <= ID_LON[1])) {
+    [lat, lon] = [lon, lat];
+  }
+  if (!(ID_LAT[0] <= lat && lat <= ID_LAT[1]) || !(ID_LON[0] <= lon && lon <= ID_LON[1])) {
+    return [null, null];
+  }
+  return [lat, lon];
+}
+
+function fmsNormBus(raw, service, layanan, koridor, rute) {
+  // Normalisasi satu posisi bus ke skema bersama NUSANTARA. Kembalikan null
+  // bila koordinat tidak bisa dipakai.
+  const [lat, lon] = fmsFixLatLon(raw.latitude, raw.longitude);
+  if (lat == null) return null;
+  const bus = (raw.bus || "").trim();
+  const plate = (raw.plate_number || "").trim() || null;
+  const label = bus || plate || "(tanpa nama)";
+  const num = (v) => {
+    const n = parseFloat(v);
+    return Number.isNaN(n) ? null : n;
+  };
+  return {
+    id: `fms:${service}:${bus || plate}`,
+    label, bus: bus || null, plate,
+    service, layanan, koridor, rute: rute ?? null,
+    lat, lon,
+    speed: num(raw.speed), heading: num(raw.direct),
+    last_update: raw.last_update,
+  };
+}
+
+async function fmsServices() {
+  // Daftar layanan keempat service bus (cache 1 jam).
+  return cached("fms:services", 3600, async () => {
+    const out = [];
+    for (const [key, cfg] of Object.entries(FMS_SERVICES)) {
+      const data = await fmsGet(cfg.list);
+      const layanan = [];
+      for (const item of data || []) {
+        if (!item || typeof item !== "object") continue;
+        const code = item[cfg.codeField];
+        layanan.push({
+          code,
+          name: item.nama_layanan || item.bptd_name || code,
+          city: item.city,
+          bptd: item.bptd_name,
+          koridor_count: item.jml_koridor || item.jml_trayek,
+          timezone: item.timezone,
+        });
+      }
+      out.push({ service: key, label: cfg.label, count: layanan.length, layanan });
+    }
+    return out;
+  });
+}
+
+async function fmsKoridor(service, code) {
+  // Daftar koridor/trayek satu layanan (cache 1 jam).
+  const cfg = FMS_SERVICES[service];
+  return cached(`fms:koridor:${service}:${code}`, 3600, async () => {
+    const data = await fmsGet(cfg.koridor, { [cfg.codeParam]: code });
+    const out = [];
+    for (const item of data || []) {
+      if (!item || typeof item !== "object") continue;
+      const isOps = item.is_operasional != null ? item.is_operasional : item.is_ops;
+      out.push({
+        koridor: item.koridor,
+        rute: item.rute,
+        origin: item.origin, toward: item.toward,
+        color: item.color_koridor,
+        jam_operasional: item.jam_operasional || item.jam_ops,
+        is_operasional: isOps,
+      });
+    }
+    return out;
+  });
+}
+
+async function fmsLive(service, code, koridor) {
+  // Posisi live satu koridor (cache 30 detik). data null dari FMS
+  // ('Data Not Found') = koridor tanpa bus live, bukan error.
+  const cfg = FMS_SERVICES[service];
+  return cached(`fms:live:${service}:${code}:${koridor}`, 30, async () => {
+    const data = await fmsGet(cfg.live, { [cfg.codeParam]: code, koridor });
+    const buses = [];
+    let skipped = 0;
+    for (const item of data || []) {
+      const b = fmsNormBus(item, service, code, koridor);
+      if (b) buses.push(b);
+      else skipped++;
+    }
+    return { buses, total: buses.length, skipped, empty: data == null };
+  });
+}
+
+async function fmsAkap() {
+  // Semua posisi live AKAP (cache 45 detik).
+  return cached("fms:akap", 45, async () => {
+    const data = await fmsGet("lastPositionAKAP");
+    const buses = [];
+    let skipped = 0;
+    for (const item of data || []) {
+      const b = fmsNormBus(item, "akap", "AKAP");
+      if (b) buses.push(b);
+      else skipped++;
+    }
+    return { buses, total: buses.length, skipped };
+  });
+}
+
 // ---------- server ----------
 function sendJson(res, obj, code = 200) {
   const body = Buffer.from(JSON.stringify(obj));
@@ -528,7 +743,72 @@ const server = http.createServer(async (req, res) => {
       ["Flightradar24", "OpenSky", "adsb.fi", "adsb.lol"].forEach((name, i) => (counts[name] = lists[i] ? lists[i].length : 0));
       return sendJson(res, { planes, total: planes.length, sources: counts, ts: Math.floor(Date.now() / 1000) });
     }
-    if (u.pathname === "/health") return sendJson(res, { ok: true, proxy: "nusantara-node" });
+    if (u.pathname === "/api/bus/services") {
+      // Daftar layanan BRT (17), Teman Bus (7), KSPN (15), Perintis (32)
+      try {
+        const services = await fmsServices();
+        return sendJson(res, { services, total_layanan: services.reduce((a, s) => a + s.count, 0), ts: Math.floor(Date.now() / 1000) });
+      } catch (e) {
+        return sendJson(res, { error: String(e) }, 502);
+      }
+    }
+    if (u.pathname === "/api/bus/koridor") {
+      const service = q.get("service") || "";
+      const code = q.get("code") || "";
+      if (!FMS_SERVICES[service] || !code) {
+        return sendJson(res, { error: "butuh ?service=brt|tbs|kspn|perintis&code=..." }, 400);
+      }
+      try {
+        const kor = await fmsKoridor(service, code);
+        return sendJson(res, { service, code, koridor: kor, total: kor.length, ts: Math.floor(Date.now() / 1000) });
+      } catch (e) {
+        return sendJson(res, { error: String(e) }, 502);
+      }
+    }
+    if (u.pathname === "/api/bus/live") {
+      const service = q.get("service") || "";
+      const code = q.get("code") || "";
+      const koridor = q.get("koridor") || "";
+      if (!FMS_SERVICES[service] || !code || !koridor) {
+        return sendJson(res, { error: "butuh ?service=brt|tbs|kspn|perintis&code=...&koridor=..." }, 400);
+      }
+      try {
+        const r = await fmsLive(service, code, koridor);
+        return sendJson(res, { service, code, koridor, buses: r.buses, total: r.total, note: r.empty ? "Tidak ada bus live di koridor ini saat dicek." : null, ts: Math.floor(Date.now() / 1000) });
+      } catch (e) {
+        return sendJson(res, { error: String(e) }, 502);
+      }
+    }
+    if (u.pathname === "/api/bus/akap") {
+      // Semua bus AKAP live; opsional ?bbox=S,W,N,E dan ?q= (cari plat/label)
+      try {
+        const r = await fmsAkap();
+        let buses = r.buses;
+        if (q.get("bbox")) {
+          try {
+            const [s, w, n, e] = q.get("bbox").split(",").map(Number);
+            buses = buses.filter((b) => s <= b.lat && b.lat <= n && w <= b.lon && b.lon <= e);
+          } catch {}
+        }
+        if (q.get("q")) {
+          const needle = q.get("q").toLowerCase();
+          buses = buses.filter((b) => (b.plate || "").toLowerCase().includes(needle) || (b.label || "").toLowerCase().includes(needle));
+        }
+        return sendJson(res, { buses, total: buses.length, total_live: r.total, ts: Math.floor(Date.now() / 1000) });
+      } catch (e) {
+        return sendJson(res, { error: String(e) }, 502);
+      }
+    }
+    if (u.pathname === "/health") {
+      const health = { ok: true, proxy: "nusantara-node" };
+      try {
+        const services = await fmsServices();
+        health.bus = { ok: true, services: Object.fromEntries(services.map((s) => [s.service, s.count])) };
+      } catch (e) {
+        health.bus = { ok: false, error: String(e).slice(0, 120) };
+      }
+      return sendJson(res, health);
+    }
     return sendJson(res, { error: "not found" }, 404);
   } catch (e) {
     return sendJson(res, { error: String(e) }, 500);

@@ -8,7 +8,7 @@ data berasal, lewat endpoint apa, dan bagaimana data itu mengalir** — supaya s
 
 Repo: https://github.com/io-ninja/nusantara (private)
 Live: https://nusantara.i-o.my.id
-Versi berjalan: NUSANTARA v1.2 (legend fix, 2026-12-07)
+Versi berjalan: NUSANTARA v1.4.0 (layer Bus MitraDarat FMS, 2026-12-08)
 
 ## Overview
 
@@ -25,6 +25,9 @@ Browser (single-file Leaflet app, index.html ~1.15 MB)
        ├─ disajikan lewat http(s) → jalur relatif, same-origin (nginx / proxy lokal)
        └─ dibuka langsung sebagai file (file://) → API_BASE absolut ke
           https://nusantara.i-o.my.id (lihat §7.3); backend mengizinkan CORS.
+  └─ /api/bus/* (bus live MitraDarat FMS — BRT, Teman Bus, KSPN, Perintis,
+     AKAP; lihat §10). Layer Bus live di peta sejak v1.4.0 (2026-12-08);
+     kredensial FMS hanya dari env di VPS, tidak pernah di repo.
 
 ## Cara menjalankan (tiga cara, semuanya sah)
 
@@ -149,6 +152,39 @@ Repo asal: https://github.com/io-ninja/angkasa
 
 ---
 
+### 3.4 Bus — klien MitraDarat FMS (Ditjen Hubdat, Kemenhub)
+
+| Endpoint | Proxy ke | Isi |
+|---|---|---|
+| `GET /api/bus/services` | NUSANTARA proxy :8094 | Layanan 4 service non-AKAP: BRT Nusantara (17), Teman Bus (7), KSPN (15), Perintis (32) — tiap layanan: `code`, `name`, `city`/`bptd`, `koridor_count`, `timezone` (detail bentuk respons: §10) |
+| `GET /api/bus/koridor?service=brt\|tbs\|kspn\|perintis&code=...` | NUSANTARA proxy :8094 | Daftar koridor untuk satu layanan |
+| `GET /api/bus/live?service=...&code=...&koridor=...` | NUSANTARA proxy :8094 | Posisi live bus di layanan/koridor itu (tanpa `bbox` — penyaringan viewport dilakukan frontend secara lokal) |
+| `GET /api/bus/akap?bbox=...&q=...` | NUSANTARA proxy :8094 | Posisi live bus AKAP (tanpa koridor); `q` = cari plat/nama |
+
+- **Layanan:** BRT Nusantara (17 layanan, mis. Trans Semarang TSMG, 19 koridor),
+  Teman Bus (7), KSPN (15), Perintis (32), AKAP (±1.484 bus live, tanpa koridor).
+- **Koreksi koordinat (penting):** API mentah BRT & Teman Bus lat/lon-nya
+  **tertukar** (longitude berisi −7.x, latitude berisi 110.x) — backend sudah
+  menukar balik sebelum mengirim ke browser, jadi frontend memakai `lat`/`lon`
+  apa adanya. Jangan "memperbaiki" lagi di frontend.
+- **Tampilan:** layer default OFF; pilih layanan → pilih layanan/koridor
+  (default BRT / Trans Semarang / koridor 1, AKAP tanpa koridor); polling
+  30 detik + tiap peta digeser (bbox viewport); cap 2.000 marker (ikon bus
+  SVG berputar sesuai arah untuk 300 pertama, titik canvas selebihnya);
+  warna beda per layanan (BRT merah, Teman Bus teal, KSPN biru, Perintis
+  oranye, AKAP ungu); detail: plat, layanan, koridor/rute, kecepatan, arah,
+  update terakhir, sumber "MitraDarat FMS".
+- **Kosong itu normal:** "Data Not Found" / array kosong berarti tidak ada bus
+  live di koridor itu saat dicek — halaman menampilkan pesan ramah, bukan error.
+- **Pencarian:** plat/nama bus yang sedang dimuat dicari lokal; plat AKAP
+  dicari ke backend lewat `?q=` (min. 3 karakter). Klik hasil pencarian
+  menyalakan layer bus bila mati, lalu terbang ke bus + buka detail.
+- **Bila backend belum terpasang:** nginx mengembalikan `index.html` untuk
+  `/api/bus/*` (bukan JSON) — frontend mendeteksi itu dan menampilkan
+  "Layanan bus belum tersambung — backend masih disiapkan" tanpa merusak
+  layer lain. Catatan deploy: nginx butuh `location /api/bus` ke :8094
+  (lihat `default.conf`) supaya endpoint ini tidak jatuh ke `try_files`.
+
 ## 4. Komoditas — port dari KOMODITAS (https://komoditas.i-o.my.id)
 
 Repo asal: https://github.com/io-ninja/komiditas (ejaan sesuai repo)
@@ -230,6 +266,17 @@ bersama (`distKm`, `fmtHM`, jam WIB), cangkang panel detail (`openDetail` /
 - `extrapolate(p, now)` — dead-reckoning sepanjang track dengan ground speed, cap 60 detik dari timestamp data; ticker 1 detik menggerakkan marker (lihat §3.3).
 - Detail: garis rute + progress bar (% + km sisa), mode "Ikuti".
 
+### Bus (klien MitraDarat FMS)
+- `loadBusServices()` → `loadBusLayanan()` → `loadBusKoridor()` → `loadBuses()`
+  (AKAP langsung `loadBuses()` tanpa layanan/koridor); poll 30 detik + tiap
+  `moveend` (bbox viewport); cap 2.000 marker, ikon 300 pertama.
+- `busJSON()` menolak respons bukan-JSON (fallback `index.html` nginx bila
+  backend belum terpasang) supaya layer bus gagal dengan pesan ramah, bukan
+  merusak halaman. Normalisasi bentuk respons ditoleransi (`buses`/`positions`/
+  `data`/`live`, `lat`/`latitude`, `heading`/`direct`).
+- Detail: plat, layanan, koridor/rute, kecepatan, arah, update terakhir,
+  sumber "MitraDarat FMS". Pencarian plat AKAP via `/api/bus/akap?q=`.
+
 ### Komoditas (port KOMODITAS)
 - 5 layer poligon ArcGIS per viewport (lihat §4.1); 3 layer titik embedded (lihat §4.2).
 - Tombol "Semua Nyala / Semua Mati" untuk komoditas; legenda komoditas ikut
@@ -245,10 +292,15 @@ pesawat diurutkan berdasarkan jarak.
 ## 7. Server side (VPS "uy", 43.159.43.206)
 - Container nginx `nusantara` (containerd/nerdctl, `--net host`, restart
   unless-stopped, port **8084**), bind-mount `index.html` + `default.conf`
-  (lihat `default.conf` untuk aturan proxy `/api/*`).
+  (lihat `default.conf` untuk aturan proxy `/api/*`). `default.conf` memakai
+  location per endpoint (bukan `/api/*` umum) — endpoint baru wajib
+  ditambahkan di sana, lalu container di-restart (`sudo -n nerdctl restart
+  nusantara`), kalau tidak request jatuh ke `try_files` dan disajikan
+  `index.html`.
 - **Backend sendiri:** `proxy/proxy.py` (Python stdlib saja, tanpa dependensi)
   berjalan sebagai systemd user service `nusantara-proxy` di **127.0.0.1:8094**,
-  melayani `/api/ships`, `/api/ports`, `/api/planes`, `/api/airports`, `/health`,
+  melayani `/api/ships`, `/api/ports`, `/api/planes`, `/api/airports`,
+  `/api/bus/*` (lihat §10), `/health`,
   plus menyajikan `index.html` untuk `/` (dipakai saat jalan lokal).
   Isinya salinan mandiri dari logika proxy SEGARA + ANGKASA — NUSANTARA **tidak
   bergantung** pada proxy SEGARA (:8092) maupun ANGKASA (:8093); kedua aplikasi
@@ -344,3 +396,77 @@ dari browser), toggle + marker + legenda — tanpa menyentuh layer lain.
   `Origin: null`). Verifikasi file:// di Chromium: kereta tampil 186–188 dari
   payload ter-embed; fetch API publik tidak bisa diuji end-to-end dari browser
   tes (tanpa internet) — yang terverifikasi adalah header CORS + logika API_BASE.
+
+## 10. Bus — MitraDarat FMS GPS (Ditjen Hubdat / Kemenhub)
+
+Backend (2026-12-08); layer peta + pencarian bus di frontend v1.4.0 (2026-12-08, lihat §3.4).
+
+### 10.1 Sumber & auth
+- **API:** MitraDarat FMS, `https://mitradarat-fms.dephub.go.id/api/data-integration-service/gps/v1/`
+  — API internal/partner, dibagikan pemilik sebagai curl + Postman collection
+  (`Open_API_-_Layanan_GPS_Mitradarat.postman_collection.json`); **tidak ada
+  dokumentasi publik**. Collection tidak pernah disalin ke VPS/repo.
+- **Auth:** `POST .../api/auth-service/auth/open/getToken`, form
+  `email`+`password` → `{data:{type_token:"Bearer", token:JWT, expires_in:
+  "DD-MM-YYYY HH:MM:SS"}}`. **Token berlaku 2 jam 24 menit (8.640 detik),
+  bukan 24 jam.** Proxy me-refresh ~10 menit sebelum kedaluwarsa (token cache
+  thread-safe, `fms_token()` di `proxy/proxy.py`).
+- **IP allowlist:** FMS menolak IP yang belum terdaftar (401 "IP not allowed").
+  IP VPS `43.159.43.206` **sudah di-whitelist** untuk akun ini (terverifikasi
+  2026-12-08 14:17 WIB).
+- **Kredensial:** hanya dari env `FMS_EMAIL` / `FMS_PASSWORD`, disimpan di
+  file `.env` mode 600 di `~/apps/nusantara/` (VPS), dimuat service systemd
+  via `EnvironmentFile`. Token JWT dipakai in-memory saja — **tidak pernah
+  dicetak, di-log, atau disimpan**.
+
+### 10.2 Endpoint yang disajikan proxy (`proxy/proxy.py` dan `server.js` — keduanya menyajikan permukaan yang sama; `server.js` port Node tanpa dependensi, paritas bus sejak 2026-12-08)
+| Endpoint | Isi | Cache |
+|---|---|---|
+| `GET /api/bus/services` | Daftar layanan keempat service: BRT Nusantara (17), Teman Bus (7), KSPN (15), Perintis (32) — tiap layanan: `code`, `name`, `city`/`bptd`, `koridor_count`, `timezone` | 1 jam |
+| `GET /api/bus/koridor?service=brt\|tbs\|kspn\|perintis&code=...` | Koridor/trayek satu layanan: `koridor`, `rute`, `origin`, `toward`, `color`, `jam_operasional`, `is_operasional` | 1 jam |
+| `GET /api/bus/live?service=...&code=...&koridor=...` | Posisi live satu koridor, sudah dinormalisasi | 30 dtk |
+| `GET /api/bus/akap?bbox=S,W,N,E&q=...` | Semua bus AKAP live (1.484 saat dites 2026-12-08); `bbox` + `q` (cari plat/label) opsional | 45 dtk |
+| `GET /health` | Tambahan field `bus`: `{"ok": true, "services": {brt, tbs, kspn, perintis}}` atau `{"ok": false, "error": ...}` | — |
+
+Semua posisi dinormalisasi ke `{id, label, bus, plate, service, layanan,
+koridor, rute, lat, lon, speed, heading, last_update}`. Error upstream → HTTP
+502; parameter tidak lengkap/salah → HTTP 400.
+
+### 10.3 BUG UPSTREAM — lat/lon tertukar di BRT & Teman Bus (wajib dibaca)
+Di `lastPositionBRT` dan `lastPositionTBS`, field `latitude`/`longitude`
+**tertukar**: `longitude` berisi -7.x, `latitude` berisi 110.x. AKAP sudah
+benar. Proxy memperbaikinya di `fms_fix_latlon()`: tukar bila lat berlabel di
+luar [-11, 6] atau lon berlabel di luar [95, 141] (batas Indonesia); koordinat
+yang sudah benar lolos tanpa perubahan; yang tetap di luar batas dibuang.
+Terverifikasi live: bus Trans Semarang (TSMG koridor 1) mendarat dekat
+Semarang (-7,0, 110,4), bukan di laut/samudra.
+
+### 10.4 "Data Not Found" = kosong, bukan error
+Bila satu koridor tidak punya bus live, FMS menjawab `data: null` ("Data Not
+Found"). Proxy mengembalikan daftar kosong + `note` ramah — contoh nyata:
+KSPN `MDN-Medan` koridor `ID-SU-K01` dan Perintis `BNA-Banda Aceh` koridor
+`ID-AC-P03` (dites 2026-12-08, keduanya kosong; dicek ulang 2026-12-08
+14:52 WIB — tetap kosong, lihat §10.6).
+
+### 10.5 Contoh hitung live (dites 2026-12-08 14:17–14:18 WIB, dari VPS)
+- BRT `TSMG` koridor `1` → 26 bus live; Teman Bus `TBBS` koridor `K1BM` → 13 bus.
+- AKAP → 1.484 bus live; contoh: plat `B 7298 FAB`, lat -6,711645, lon
+  106,815191, speed 92, update 14:18:49.
+- Skema posisi BRT/TBS: `{bus, longitude, latitude, last_update, direct,
+  speed}`; AKAP: `{jenis, plate_number, latitude, longitude, last_update,
+  direct, speed}`. Amplop: `{status: 1, message: "Success", data: [...]}`.
+
+### 10.6 Spot-check KSPN / Perintis (2026-12-08 14:52 WIB, lewat backend live)
+Di luar jam sepi: dicek dalam jam operasional (KSPN 06:00–20:00, Perintis
+07:00–18:00) dan tetap **tidak ada bus live** — KSPN `MDN-Medan` koridor
+`ID-SU-K01/K02/K03/K04` (0 bus semua), Perintis `BNA-Banda Aceh`
+`ID-AC-P03/P04/P05` (0 bus semua). Beberapa layanan mengembalikan **0 koridor**
+— KSPN `PAD-Padang` dan `PBR-Pekanbaru`, Perintis `MDN-Medan` dan `PAD-Padang`
+— dicek dua kali, konsisten. Artinya bukan integrasi yang rusak (BRT/Teman
+Bus/AKAP lewat klien yang sama jalan normal, dan daftar koridornya
+terkirim): upstream FMS saat ini tidak menerima posisi GPS live untuk
+layanan-layanan itu. Jangan simpulkan layanannya mati — cek lagi di jam
+sibuk / hari lain sebelum menyimpulkan. Catatan: pada percobaan pertama
+beberapa panggilan sempat putus ("Remote end closed connection without
+response") dan berhasil saat diulang — backend sempat tidak stabil sesaat,
+bukan pola yang menetap.
