@@ -8,7 +8,7 @@ data berasal, lewat endpoint apa, dan bagaimana data itu mengalir** — supaya s
 
 Repo: https://github.com/io-ninja/nusantara (private)
 Live: https://nusantara.i-o.my.id
-Versi berjalan: NUSANTARA v1.4.0 (layer Bus MitraDarat FMS, 2026-12-08)
+Versi berjalan: NUSANTARA v1.5.0 (streaming GPS bus MitraDarat FMS, 2026-12-08)
 
 ## Overview
 
@@ -26,8 +26,9 @@ Browser (single-file Leaflet app, index.html ~1.15 MB)
        └─ dibuka langsung sebagai file (file://) → API_BASE absolut ke
           https://nusantara.i-o.my.id (lihat §7.3); backend mengizinkan CORS.
   └─ /api/bus/* (bus live MitraDarat FMS — BRT, Teman Bus, KSPN, Perintis,
-     AKAP; lihat §10). Layer Bus live di peta sejak v1.4.0 (2026-12-08);
-     kredensial FMS hanya dari env di VPS, tidak pernah di repo.
+     AKAP; lihat §10). Layer Bus live di peta sejak v1.4.0, streaming SSE
+     sejak v1.5.0 (2026-12-08); kredensial FMS hanya dari env di VPS,
+     tidak pernah di repo.
 
 ## Cara menjalankan (tiga cara, semuanya sah)
 
@@ -160,6 +161,7 @@ Repo asal: https://github.com/io-ninja/angkasa
 | `GET /api/bus/koridor?service=brt\|tbs\|kspn\|perintis&code=...` | NUSANTARA proxy :8094 | Daftar koridor untuk satu layanan |
 | `GET /api/bus/live?service=...&code=...&koridor=...` | NUSANTARA proxy :8094 | Posisi live bus di layanan/koridor itu (tanpa `bbox` — penyaringan viewport dilakukan frontend secara lokal) |
 | `GET /api/bus/akap?bbox=...&q=...` | NUSANTARA proxy :8094 | Posisi live bus AKAP (tanpa koridor); `q` = cari plat/nama |
+| `GET /api/bus/stream?service=...&code=...&koridor=...` atau `?service=akap&bbox=...` | NUSANTARA proxy :8094 | **SSE (v1.5.0):** stream posisi live — snapshot tiap 12 detik + heartbeat 6 detik (detail: §10.7) |
 
 - **Layanan:** BRT Nusantara (17 layanan, mis. Trans Semarang TSMG, 19 koridor),
   Teman Bus (7), KSPN (15), Perintis (32), AKAP (±1.484 bus live, tanpa koridor).
@@ -168,12 +170,13 @@ Repo asal: https://github.com/io-ninja/angkasa
   menukar balik sebelum mengirim ke browser, jadi frontend memakai `lat`/`lon`
   apa adanya. Jangan "memperbaiki" lagi di frontend.
 - **Tampilan:** layer default OFF; pilih layanan → pilih layanan/koridor
-  (default BRT / Trans Semarang / koridor 1, AKAP tanpa koridor); polling
-  30 detik + tiap peta digeser (bbox viewport); cap 2.000 marker (ikon bus
-  SVG berputar sesuai arah untuk 300 pertama, titik canvas selebihnya);
+  (default BRT / Trans Semarang / koridor 1, AKAP tanpa koridor); gerak
+  mulus sejak v1.5.0 (streaming SSE + lerp ~2 detik + dead-reckoning dari
+  kecepatan/arah, lihat §10.7); cap 2.000 marker (ikon bus SVG berputar
+  sesuai arah untuk 300 pertama, titik canvas selebihnya);
   warna beda per layanan (BRT merah, Teman Bus teal, KSPN biru, Perintis
   oranye, AKAP ungu); detail: plat, layanan, koridor/rute, kecepatan, arah,
-  update terakhir, sumber "MitraDarat FMS".
+  koordinat lat/lon, update terakhir, sumber "MitraDarat FMS".
 - **Kosong itu normal:** "Data Not Found" / array kosong berarti tidak ada bus
   live di koridor itu saat dicek — halaman menampilkan pesan ramah, bukan error.
 - **Pencarian:** plat/nama bus yang sedang dimuat dicari lokal; plat AKAP
@@ -426,6 +429,7 @@ Backend (2026-12-08); layer peta + pencarian bus di frontend v1.4.0 (2026-12-08,
 | `GET /api/bus/koridor?service=brt\|tbs\|kspn\|perintis&code=...` | Koridor/trayek satu layanan: `koridor`, `rute`, `origin`, `toward`, `color`, `jam_operasional`, `is_operasional` | 1 jam |
 | `GET /api/bus/live?service=...&code=...&koridor=...` | Posisi live satu koridor, sudah dinormalisasi | 30 dtk |
 | `GET /api/bus/akap?bbox=S,W,N,E&q=...` | Semua bus AKAP live (1.484 saat dites 2026-12-08); `bbox` + `q` (cari plat/label) opsional | 45 dtk |
+| `GET /api/bus/stream?service=...&code=...&koridor=...` atau `?service=akap&bbox=...` | SSE bus live (v1.5.0): snapshot tiap 12 dtk + heartbeat 6 dtk, dari cache di atas (detail: §10.7) | 12 dtk |
 | `GET /health` | Tambahan field `bus`: `{"ok": true, "services": {brt, tbs, kspn, perintis}}` atau `{"ok": false, "error": ...}` | — |
 
 Semua posisi dinormalisasi ke `{id, label, bus, plate, service, layanan,
@@ -470,3 +474,50 @@ sibuk / hari lain sebelum menyimpulkan. Catatan: pada percobaan pertama
 beberapa panggilan sempat putus ("Remote end closed connection without
 response") dan berhasil saat diulang — backend sempat tidak stabil sesaat,
 bukan pola yang menetap.
+
+### 10.7 Streaming GPS bus — SSE (v1.5.0, 2026-12-08)
+
+FMS hanya menyediakan polling (`lastPosition`) — tidak ada websocket dari
+sumber. "Streaming" di sini dibangun di atas polling, di sisi backend:
+
+- **Endpoint:** `GET /api/bus/stream?service=brt|tbs|kspn|perintis&code=...&koridor=...`
+  atau `GET /api/bus/stream?service=akap&bbox=S,W,N,E` — `Content-Type:
+  text/event-stream`. Event `buses` membawa payload yang sama persis dengan
+  `/api/bus/live` / `/api/bus/akap` (posisi sudah dinormalisasi + lat/lon
+  sudah dikoreksi, §10.3); event `error` membawa `{"error": "..."}` bila
+  snapshot sesaat gagal (stream tetap hidup, coba lagi di tick berikut).
+- **Interval:** snapshot pertama langsung saat koneksi dibuka, lalu tiap
+  **12 detik**; komentar heartbeat (`: heartbeat`) tiap **6 detik** di
+  sela snapshot. Snapshot diambil dari cache live backend yang sudah ada
+  (`fms_live` 30 dtk / `fms_akap` 45 dtk) — koneksi SSE **tidak pernah
+  memukul FMS langsung**, jadi banyak klien tidak menambah beban upstream.
+- **Frontend** (`template.html`, fungsi `startBusStream` /
+  `applyBusSnapshot` / `busTick`): EventSource dibuka saat layer Bus
+  menyala, dengan URL sesuai layanan/koridor (AKAP: bbox viewport saat ini;
+  peta digeser → stream AKAP di-restart dengan bbox baru). Marker
+  dipertahankan per id (tidak dihancurkan/dibuat ulang): tiap snapshot
+  menyimpan animasi dari posisi tampil saat ini → posisi baru, lalu
+  `requestAnimationFrame` menggerakkan marker dengan lerp smoothstep
+  ~2 detik; setelah sampai, marker lanjut **dead-reckoning** dari
+  `speed` (km/j) + `heading` (`direct`, derajat) sampai snapshot
+  berikutnya, dibatasi 30 detik supaya bus yang berhenti/berbelok tidak
+  kabur. Ikon bus diputar mengikuti heading tiap frame. Bila tidak ada
+  event 10 detik setelah dibuka (mis. nginx mengembalikan HTML karena
+  rute stream belum terpasang), stream ditutup dan polling 30 detik
+  mengambil alih; watchdog mematikan stream yang macet >45 detik.
+  Stream dijeda saat tab hidden (`visibilitychange`) / layer mati.
+- **nginx** (`default.conf`): `location = /api/bus/stream` (exact match,
+  menang atas prefix `/api/bus`) dengan `proxy_buffering off`,
+  `proxy_cache off`, `proxy_read_timeout 3600s`, HTTP/1.1 + `Connection:
+  ""`. Tanpa ini SSE tertahan buffer nginx dan koneksi diputus tiap 60
+  detik. Satu koneksi SSE = satu thread Python (`ThreadingHTTPServer`) /
+  satu interval Node — tutup dari frontend saat tidak dipakai.
+- **Paritas:** `server.js` menyajikan endpoint SSE yang sama
+  (`/api/bus/stream`, interval dan bentuk event identik) untuk jalan lokal
+  tanpa Python.
+- **Terverifikasi live 2026-12-08 ~15:00 WIB:** Python dan Node di VPS
+  (port tes :8099) sama-sama mengirim 2 event `buses` + 1 heartbeat dalam
+  15 detik (TSMG koridor 1: 27 bus, contoh K1 05 di -6,98, 110,41);
+  stream AKAP berbbox mengembalikan bus di dalam bbox; lewat situs live
+  + nginx (`https://nusantara.i-o.my.id/api/bus/stream?...`) event
+  pertama tiba langsung (buffering off terbukti).

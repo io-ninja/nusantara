@@ -666,6 +666,70 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+    def stream_buses(self, service, code, koridor, bbox):
+        """SSE bus live: snapshot tiap 12 detik + heartbeat tiap 6 detik.
+
+        Snapshot diambil dari cache live yang sudah ada (fms_live 30 dtk /
+        fms_akap 45 dtk) — koneksi SSE tidak pernah memukul FMS langsung,
+        jadi 100 klien pun tetap hemat kuota upstream. Error upstream sesaat
+        dikirim sebagai event 'error' dan stream tetap hidup (coba lagi di
+        tick berikut); bila snapshot pertama gagal, kirim error lalu tutup
+        supaya frontend jatuh ke polling. Putusnya koneksi klien terdeteksi
+        saat tulis gagal (BrokenPipe/ConnectionReset) lalu thread selesai
+        dengan bersih."""
+        def snapshot():
+            if service == "akap":
+                res = fms_akap()
+                buses = res["buses"]
+                if bbox:
+                    try:
+                        s, w, n, e = [float(x) for x in bbox.split(",")]
+                        buses = [b for b in buses
+                                 if s <= b["lat"] <= n and w <= b["lon"] <= e]
+                    except Exception:
+                        pass
+                return {"service": "akap", "buses": buses, "total": len(buses),
+                        "total_live": res["total"], "ts": int(time.time())}
+            res = fms_live(service, code, koridor)
+            return {"service": service, "code": code, "koridor": koridor,
+                    "buses": res["buses"], "total": res["total"],
+                    "note": "Tidak ada bus live di koridor ini saat dicek." if res["empty"] else None,
+                    "ts": int(time.time())}
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        def emit(event, obj):
+            payload = ("event: %s\ndata: %s\n\n" % (event, json.dumps(obj))).encode()
+            self.wfile.write(payload)
+            self.wfile.flush()
+        try:
+            emit("buses", snapshot())
+        except Exception as e:
+            try:
+                emit("error", {"error": str(e)[:200]})
+            except Exception:
+                pass
+            return
+        tick = 0
+        try:
+            while True:
+                time.sleep(1)
+                tick += 1
+                if tick % 12 == 0:
+                    try:
+                        emit("buses", snapshot())
+                    except Exception as e:
+                        emit("error", {"error": str(e)[:200]})
+                elif tick % 6 == 0:
+                    self.wfile.write(b": heartbeat\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        except Exception:
+            pass
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
@@ -738,6 +802,23 @@ class H(BaseHTTPRequestHandler):
                                         "ts": int(time.time())})
                     except Exception as e:
                         self.send_json({"error": str(e)}, 502)
+            elif u.path == "/api/bus/stream":
+                # SSE bus live (v1.5.0): snapshot posisi tiap 12 detik dari cache
+                # live yang sudah ada (30/45 dtk) + heartbeat tiap 6 detik.
+                # Satu koneksi = satu thread (ThreadingHTTPServer); tutup dari
+                # frontend saat layer bus mati / tab hidden. Format event sama
+                # seperti /api/bus/live dan /api/bus/akap supaya frontend bisa
+                # memakai normBusList yang sama. Contoh:
+                #   /api/bus/stream?service=brt&code=TSMG&koridor=1
+                #   /api/bus/stream?service=akap&bbox=S,W,N,E
+                service = (q.get("service") or [""])[0]
+                code = (q.get("code") or [""])[0]
+                koridor = (q.get("koridor") or [""])[0]
+                bbox = (q.get("bbox") or [""])[0] or None
+                if service != "akap" and (service not in FMS_SERVICES or not code or not koridor):
+                    self.send_json({"error": "butuh ?service=brt|tbs|kspn|perintis&code=...&koridor=... atau ?service=akap&bbox=..."}, 400)
+                else:
+                    self.stream_buses(service, code, koridor, bbox)
             elif u.path == "/api/bus/akap":
                 # Semua bus AKAP live; opsional ?bbox=S,W,N,E dan ?q= (cari plat/label)
                 try:

@@ -179,7 +179,7 @@ footer{flex:none;font-size:11px;padding:6px 12px;border-top:3px solid var(--ink)
   <div class="mapbtns"><button id="btnRefresh">↻ Refresh</button></div>
   <div id="detail" class="panel"></div>
 </main>
-<footer>NUSANTARA v1.4.0 — SEPOOR + SEGARA + ANGKASA + KOMODITAS + BUS dalam satu peta · pemakaian pribadi</footer>
+<footer>NUSANTARA v1.5.0 — SEPOOR + SEGARA + ANGKASA + KOMODITAS + BUS dalam satu peta · pemakaian pribadi</footer>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 const DATA_B64="__DATA_B64__";
@@ -492,6 +492,11 @@ function toggleFollowPlane(hex){followPlane=(followPlane===hex)?null:hex;if(foll
 // jadi frontend memakai lat/lon apa adanya dari /api/bus/*.
 // "Tidak ada bus live" itu normal (tidak ada bus jalan di koridor itu
 // saat dicek) — ditampilkan sebagai pesan ramah, bukan error.
+// STREAMING (v1.5.0): posisi bus mengalir lewat SSE /api/bus/stream
+// (snapshot tiap 12 detik dari cache backend + heartbeat 6 detik).
+// Marker dipertahankan per id dan digerakkan mulus: lerp ~2 detik ke posisi
+// baru, lalu dead-reckoning dari speed (km/j) + heading sampai snapshot
+// berikutnya. Polling 30 detik tetap ada sebagai fallback bila SSE gagal.
 const BUS_META={
   brt:{label:"BRT Nusantara",color:"#E63946"},
   tbs:{label:"Teman Bus",color:"#2A9D8F"},
@@ -518,6 +523,7 @@ const BUS_KORIDOR_FALLBACK={brt:{TSMG:"1"},tbs:{TBBS:"K1BM"},kspn:{MDN:"ID-SU-K0
 const BUS_CAP=2000,BUS_ICON_CAP=300;
 let buses=[],busMarkers=new Map(),busById=new Map(),busSearchCache=new Map();
 let busLayer=L.layerGroup(),busTimer=null,busService="brt",busLayanan=null,busKoridor=null;
+let busStream=null,busStreamOn=false,busStreamFail=0,busLastSnap=0,busAnim=new Map(),busRaf=null;
 let busServices=[],busLayananList=[],busKoridorList=[],busNote="";
 const busColor=s=>(BUS_META[s]||{color:"#141414"}).color;
 const busLabel=s=>(BUS_META[s]||{label:s}).label;
@@ -573,7 +579,7 @@ function renderBusServiceBtns(){
   document.querySelectorAll("[data-bs]").forEach(b=>b.onclick=()=>{busService=b.dataset.bs;busLayanan=null;busKoridor=null;renderBusServiceBtns();onBusServiceChange();});
 }
 async function onBusServiceChange(){
-  if(busService==="akap"){$("busPickers").style.display="none";setBusNote("");loadBuses();return;}
+  if(busService==="akap"){$("busPickers").style.display="none";setBusNote("");busSourceChanged();return;}
   loadBusLayanan();
 }
 function loadBusLayanan(){
@@ -612,10 +618,16 @@ async function loadBusKoridor(){
   busKoridor=def?def.code:null;
   if(def)$("busKoridorSel").value=def.code;
   if(!busKoridorList.length)setBusNote("Koridor belum bisa dimuat — coba lagi nanti.");
-  loadBuses();
+  busSourceChanged();
 }
-async function loadBuses(){
+async function loadBuses(force){
   if(!LAYERS.bus)return;
+  // Stream aktif & segar -> polling tidak perlu; stream yang mengupdate.
+  // AKAP: bbox viewport berubah -> stream di-restart dengan bbox baru.
+  if(!force&&busStream&&busStreamOn&&Date.now()-busLastSnap<45000){
+    if(busService==="akap")restartBusStream();
+    return;
+  }
   const b=map.getBounds();
   const bbox=`${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()}`;
   let url=null;
@@ -627,17 +639,95 @@ async function loadBuses(){
   setBusNote("");
   try{
     const d=await busJSON(url);
-    buses=normBusList(d).slice(0,BUS_CAP);
-    busById=new Map(buses.map(x=>[x.id,x]));
-    if(!buses.length)setBusNote(busService==="akap"?"Belum ada bus AKAP live di area peta ini.":"Belum ada bus live di koridor ini saat ini — coba koridor atau layanan lain.");
-    $("stBus").textContent=buses.length.toLocaleString("id-ID");
-    $("nBus").textContent=buses.length.toLocaleString("id-ID");
-    renderBuses();renderList();
-    if(detailKind==="bus"&&detailRef&&busById.has(detailRef))showBus(detailRef,true);
+    applyBusSnapshot(d);
   }catch(e){
     setBusNote("Layanan bus belum tersambung — backend masih disiapkan. Coba lagi nanti.");
   }
 }
+function busStreamURL(){
+  const b=map.getBounds();
+  const bbox=`${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()}`;
+  if(busService==="akap")return `${API_BASE}/api/bus/stream?service=akap&bbox=${bbox}`;
+  if(!busLayanan||!busKoridor)return null;
+  return `${API_BASE}/api/bus/stream?service=${busService}&code=${encodeURIComponent(busLayanan)}&koridor=${encodeURIComponent(busKoridor)}`;
+}
+function startBusStream(){
+  stopBusStream();
+  if(!LAYERS.bus||document.hidden)return;
+  const url=busStreamURL();if(!url)return;
+  let es;
+  try{es=new EventSource(url);}catch(e){busStreamFail++;return;}
+  busStream=es;busStreamOn=false;
+  // Bila 10 detik tidak ada event 'buses' (mis. nginx mengembalikan HTML
+  // karena rute stream belum terpasang), anggap SSE gagal -> polling.
+  const openTimer=setTimeout(()=>{if(!busStreamOn){stopBusStream();busStreamFail++;}},10000);
+  es.addEventListener("buses",ev=>{
+    clearTimeout(openTimer);
+    busStreamOn=true;busStreamFail=0;busLastSnap=Date.now();
+    try{applyBusSnapshot(JSON.parse(ev.data));}catch(e){}
+  });
+  es.addEventListener("error",()=>{/* pesan error backend: biarkan EventSource reconnect; watchdog di busTick yang mematikan stream yang macet */});
+  es.onerror=()=>{clearTimeout(openTimer);if(!busStreamOn){stopBusStream();busStreamFail++;}};
+}
+function stopBusStream(){if(busStream){try{busStream.close();}catch(e){}busStream=null;}busStreamOn=false;}
+function restartBusStream(){stopBusStream();startBusStream();}
+function busSourceChanged(){stopBusStream();startBusStream();loadBuses();}
+function applyBusSnapshot(d){
+  if(!LAYERS.bus)return;
+  const now=Date.now();
+  const prevById=busById;
+  buses=normBusList(d).slice(0,BUS_CAP);
+  busById=new Map(buses.map(x=>[x.id,x]));
+  // State animasi per bus: dari posisi yang sedang tampil -> posisi baru.
+  buses.forEach(bs=>{
+    const m=busMarkers.get(bs.id);
+    const cur=m?m.getLatLng():null;
+    const prev=prevById.get(bs.id);
+    const from=cur?{lat:cur.lat,lon:cur.lng}:(prev?{lat:prev.lat,lon:prev.lon}:{lat:bs.lat,lon:bs.lon});
+    busAnim.set(bs.id,{x0:from.lat,y0:from.lon,x1:bs.lat,y1:bs.lon,t0:now,dur:2000,speed:bs.speed,heading:bs.heading});
+  });
+  for(const id of[...busAnim.keys()])if(!busById.has(id))busAnim.delete(id);
+  if(!buses.length)setBusNote(busService==="akap"?"Belum ada bus AKAP live di area peta ini.":"Belum ada bus live di koridor ini saat ini — coba koridor atau layanan lain.");
+  else setBusNote(d.note||"");
+  $("stBus").textContent=buses.length.toLocaleString("id-ID");
+  $("nBus").textContent=buses.length.toLocaleString("id-ID");
+  renderBuses();renderList();
+  if(detailKind==="bus"&&detailRef&&busById.has(detailRef))showBus(detailRef,true);
+}
+function busTick(){
+  busRaf=null;
+  if(!LAYERS.bus||document.hidden)return;
+  const nowMs=Date.now();
+  // Watchdog: stream macet >45 detik -> matikan, polling yang ambil alih.
+  if(busStream&&busStreamOn&&nowMs-busLastSnap>45000){stopBusStream();loadBuses();}
+  for(const bs of buses){
+    const a=busAnim.get(bs.id);if(!a)continue;
+    const m=busMarkers.get(bs.id);if(!m)continue;
+    let lat,lon;
+    const p=Math.min(1,(nowMs-a.t0)/a.dur);
+    if(p<1){
+      const e=p*p*(3-2*p); // smoothstep: lerp ~2 detik, tanpa loncat
+      lat=a.x0+(a.x1-a.x0)*e;lon=a.y0+(a.y1-a.y0)*e;
+    }else{
+      // Dead-reckoning dari posisi snapshot: speed (km/j) + heading,
+      // dibatasi 30 detik supaya bus yang berhenti/berbelok tidak kabur.
+      let dt=Math.min(30,(nowMs-(a.t0+a.dur))/1000);
+      if(dt<0)dt=0;
+      const dist=((a.speed||0)/3.6)*dt,tr=(a.heading||0)*Math.PI/180;
+      lat=a.x1+dist*Math.cos(tr)/111320;
+      lon=a.y1+dist*Math.sin(tr)/(111320*Math.cos(a.x1*Math.PI/180));
+    }
+    m.setLatLng([lat,lon]);
+    // Putar ikon mengikuti heading (marker ikon saja, bukan titik).
+    if(!m._isDot&&a.heading!=null){
+      const el=m.getElement&&m.getElement();
+      const svg=el&&el.querySelector("svg");
+      if(svg)svg.style.transform=`rotate(${a.heading}deg)`;
+    }
+  }
+  busRaf=requestAnimationFrame(busTick);
+}
+function startBusAnim(){if(busRaf==null)busRaf=requestAnimationFrame(busTick);}
 function renderBuses(){
   const seen=new Set();const z=map.getZoom(),sz=z<=6?18:(z<=8?22:26);
   buses.forEach((bs,i)=>{
@@ -647,11 +737,11 @@ function renderBuses(){
       const hit=Math.max(sz+14,38);
       const icon=L.divIcon({className:"ship-ico",html:busSVG(bs.heading,busColor(bs.service),sz),iconSize:[hit,hit],iconAnchor:[hit/2,hit/2]});
       if(m&&m._isDot){busLayer.removeLayer(m);m=null;}
-      if(m){m.setLatLng([bs.lat,bs.lon]);m.setIcon(icon);}
+      if(m){if(!busAnim.has(bs.id))m.setLatLng([bs.lat,bs.lon]);m.setIcon(icon);}
       else{m=L.marker([bs.lat,bs.lon],{icon});m.on("click",()=>showBus(bs.id));busMarkers.set(bs.id,m);m.addTo(busLayer);}
     }else{
       if(m&&!m._isDot){busLayer.removeLayer(m);m=null;}
-      if(m)m.setLatLng([bs.lat,bs.lon]);
+      if(m&&!busAnim.has(bs.id))m.setLatLng([bs.lat,bs.lon]);
       else{m=L.circleMarker([bs.lat,bs.lon],{renderer:dotRenderer,radius:4,color:"#141414",weight:1,fillColor:busColor(bs.service),fillOpacity:.9});m._isDot=true;m.on("click",()=>showBus(bs.id));busMarkers.set(bs.id,m);m.addTo(busLayer);}
     }
   });
@@ -672,12 +762,13 @@ function showBus(id,keep){
     ${bs.koridor?kv("Koridor",bs.koridor):""}${bs.rute?kv("Rute",bs.rute):""}
     ${kv("Kecepatan",bs.speed!=null?Math.round(bs.speed)+" km/j":"—")}
     ${kv("Arah",bs.heading!=null?Math.round(bs.heading)+"°":"—")}
+    ${bs.lat!=null?kv("Koordinat",bs.lat.toFixed(5)+", "+bs.lon.toFixed(5)):""}
     ${kv("Update terakhir",fmtBusTime(bs.last_update))}
     ${kv("Sumber","MitraDarat FMS")}`);
   if(!keep)map.flyTo([bs.lat,bs.lon],Math.max(map.getZoom(),10));
 }
 $("busLayananSel").addEventListener("change",e=>{busLayanan=e.target.value;loadBusKoridor();});
-$("busKoridorSel").addEventListener("change",e=>{busKoridor=e.target.value;loadBuses();});
+$("busKoridorSel").addEventListener("change",e=>{busKoridor=e.target.value;busSourceChanged();});
 
 /* ================= KOMODITAS ================= */
 const POLY_LAYERS=[
@@ -913,7 +1004,7 @@ function toggleLayer(k){
   if(k==="train"){$("trainCtl").style.display=LAYERS.train?"block":"none";if(LAYERS.train){trainLayer.addTo(map);refreshTrains();}else{map.removeLayer(trainLayer);$("stTrain").textContent="–";}}
   if(k==="ship"){$("shipFilters").style.display=LAYERS.ship?"block":"none";if(LAYERS.ship){shipLayer.addTo(map);$("stShip").textContent="…";loadShips();shipTimer=setInterval(loadShips,60000);}else{map.removeLayer(shipLayer);clearInterval(shipTimer);$("stShip").textContent="–";ships=[];}}
   if(k==="plane"){$("planeFilters").style.display=LAYERS.plane?"block":"none";if(LAYERS.plane){planeLayer.addTo(map);$("stPlane").textContent="…";loadPlanes();planeTimer=setInterval(loadPlanes,15000);}else{map.removeLayer(planeLayer);clearInterval(planeTimer);$("stPlane").textContent="–";planes=[];}}
-  if(k==="bus"){$("busFilters").style.display=LAYERS.bus?"block":"none";if(LAYERS.bus){busLayer.addTo(map);$("stBus").textContent="…";loadBusServices().then(()=>onBusServiceChange());busTimer=setInterval(loadBuses,30000);}else{map.removeLayer(busLayer);clearInterval(busTimer);$("stBus").textContent="–";$("nBus").textContent="–";buses=[];busById.clear();setBusNote("");}}
+  if(k==="bus"){$("busFilters").style.display=LAYERS.bus?"block":"none";if(LAYERS.bus){busLayer.addTo(map);$("stBus").textContent="…";loadBusServices().then(()=>onBusServiceChange());startBusAnim();busTimer=setInterval(loadBuses,30000);}else{map.removeLayer(busLayer);clearInterval(busTimer);stopBusStream();busAnim.clear();$("stBus").textContent="–";$("nBus").textContent="–";buses=[];busById.clear();setBusNote("");}}
   renderLegend();
   renderList();
 }
@@ -931,7 +1022,7 @@ $("tglPort").onclick=function(){togglePlace(this,portLayer,null);};
 $("tglAirport").onclick=function(){togglePlace(this,airportLayer,null);};
 $("btnID").onclick=()=>map.setView([-2.5,118],5);
 $("btnLoc").onclick=()=>map.locate({setView:true,maxZoom:10});
-$("btnRefresh").onclick=()=>{refreshTrains();loadShips();loadPlanes();loadBuses();refreshPoly();};
+$("btnRefresh").onclick=()=>{refreshTrains();loadShips();loadPlanes();loadBuses(true);refreshPoly();};
 function openSide(){$("side").classList.add("open");$("backdrop").classList.add("on");$("side").scrollTop=0;$("hintBar").style.display="none";$("zoomChip").style.display="none";$("zoomHint").style.display="none";}
 function closeSide(){$("side").classList.remove("open");$("backdrop").classList.remove("on");$("zoomChip").style.display="block";refreshPoly();}
 $("menuBtn").onclick=openSide;$("closeSide").onclick=closeSide;$("backdrop").onclick=closeSide;
@@ -946,6 +1037,9 @@ map.on("zoomend",()=>{$("zoomChip").textContent="Zoom "+map.getZoom();refreshPol
   d.addEventListener("touchend",()=>{startY=null;});
 })();
 document.addEventListener("keydown",e=>{if(e.key==="Escape"){closeDetail();closeSide();}});
+// Streaming bus dijeda saat tab hidden (hemat baterai/data); dibuka lagi
+// saat tab kembali terlihat, beserta animasi gerak mulusnya.
+document.addEventListener("visibilitychange",()=>{if(document.hidden){stopBusStream();}else if(LAYERS.bus){startBusStream();startBusAnim();}});
 window.addEventListener("resize",()=>map.invalidateSize());
 if(!sessionStorage.getItem("nusantara-hint")){$("hintBar").style.display="block";setTimeout(()=>{$("hintBar").style.display="none";},9000);}
 $("hintOk").onclick=()=>{$("hintBar").style.display="none";sessionStorage.setItem("nusantara-hint","1");};

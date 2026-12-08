@@ -799,6 +799,57 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, { error: String(e) }, 502);
       }
     }
+    if (u.pathname === "/api/bus/stream") {
+      // SSE bus live (v1.5.0): snapshot tiap 12 detik dari cache live yang
+      // sudah ada (30/45 dtk) + heartbeat tiap 6 detik. Satu koneksi = satu
+      // interval; dibersihkan saat klien putus (req/res 'close').
+      //   /api/bus/stream?service=brt&code=TSMG&koridor=1
+      //   /api/bus/stream?service=akap&bbox=S,W,N,E
+      const service = q.get("service") || "";
+      const code = q.get("code") || "";
+      const koridor = q.get("koridor") || "";
+      const bbox = q.get("bbox") || "";
+      if (service !== "akap" && (!FMS_SERVICES[service] || !code || !koridor)) {
+        return sendJson(res, { error: "butuh ?service=brt|tbs|kspn|perintis&code=...&koridor=... atau ?service=akap&bbox=..." }, 400);
+      }
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive", "Access-Control-Allow-Origin": "*" });
+      let closed = false;
+      const snapshot = async () => {
+        if (service === "akap") {
+          const r = await fmsAkap();
+          let buses = r.buses;
+          if (bbox) {
+            try {
+              const [s, w, n, e] = bbox.split(",").map(Number);
+              buses = buses.filter((b) => s <= b.lat && b.lat <= n && w <= b.lon && b.lon <= e);
+            } catch {}
+          }
+          return { service: "akap", buses, total: buses.length, total_live: r.total, ts: Math.floor(Date.now() / 1000) };
+        }
+        const r = await fmsLive(service, code, koridor);
+        return { service, code, koridor, buses: r.buses, total: r.total, note: r.empty ? "Tidak ada bus live di koridor ini saat dicek." : null, ts: Math.floor(Date.now() / 1000) };
+      };
+      const emit = (event, obj) => {
+        if (closed) return;
+        try { res.write(`event: ${event}\ndata: ${JSON.stringify(obj)}\n\n`); } catch { closed = true; }
+      };
+      const errMsg = (e) => (e && e.message ? e.message : String(e)).slice(0, 200);
+      snapshot().then((d) => emit("buses", d)).catch((e) => emit("error", { error: errMsg(e) }));
+      let tick = 0;
+      const iv = setInterval(async () => {
+        if (closed) { clearInterval(iv); return; }
+        tick++;
+        if (tick % 12 === 0) {
+          try { emit("buses", await snapshot()); } catch (e) { emit("error", { error: errMsg(e) }); }
+        } else if (tick % 6 === 0) {
+          try { res.write(": heartbeat\n\n"); } catch { closed = true; }
+        }
+      }, 1000);
+      const cleanup = () => { closed = true; clearInterval(iv); };
+      req.on("close", cleanup);
+      res.on("close", cleanup);
+      return;
+    }
     if (u.pathname === "/health") {
       const health = { ok: true, proxy: "nusantara-node" };
       try {

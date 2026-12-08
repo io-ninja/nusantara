@@ -27,9 +27,14 @@ sebagai aplikasi sendiri.
   Titik = posisi desa dari SIMKOPDES (snapshot 13 Agu 2026), bukan lokasi gerai
   — hanya 1.039 titik gerai asli. Layer default mati, min zoom 7, maks 2.000
   marker per area peta; masuk pencarian juga.
+- **🚌 Bus** — posisi live BRT Nusantara, Teman Bus, KSPN, Perintis, dan
+  AKAP (±1.480 bus AKAP live) dari MitraDarat FMS (Ditjen Hubdat, Kemenhub);
+  gerak mulus di peta lewat streaming SSE + dead-reckoning (bukan loncat
+  tiap polling). Layer default mati; pilih layanan + koridor, detail plat /
+  kecepatan / arah / koordinat + sumber MitraDarat FMS.
 - **📍 Tempat** — 995 stasiun, 676 pelabuhan BMKG, 82 bandara.
-- **🔍 Satu pencarian** untuk kereta, kapal, pesawat, stasiun, pelabuhan, bandara,
-  pasar, dan kopdes.
+- **🔍 Satu pencarian** untuk kereta, kapal, pesawat, bus (plat/nama),
+  stasiun, pelabuhan, bandara, pasar, dan kopdes.
 
 Setiap layer bisa dinyalakan/dimatikan sendiri; layer yang mati tidak mengambil data.
 Default: kereta + pesawat menyala.
@@ -62,7 +67,7 @@ Detail lengkap (endpoint, parameter, cache, aturan dedupe) ada di
 - **adsb.lol** — `api.adsb.lol/v2/lat/{lat}/lon/{lon}/dist/250`.
 - **Bandara OurAirports** — `davidmegginson.github.io/ourairports-data/airports.csv`.
 
-### Bus — MitraDarat FMS GPS (backend, layer peta menyusul)
+### Bus — MitraDarat FMS GPS (layer live + streaming SSE)
 - **Sumber:** API internal/partner MitraDarat FMS (Ditjen Hubdat/Kemenhub),
   `mitradarat-fms.dephub.go.id/api/data-integration-service/gps/v1/` — tidak
   ada dokumentasi publik; IP VPS sudah di-whitelist. Auth getToken (JWT,
@@ -70,6 +75,12 @@ Detail lengkap (endpoint, parameter, cache, aturan dedupe) ada di
 - **Endpoint proxy:** `/api/bus/services` (BRT 17, Teman Bus 7, KSPN 15,
   Perintis 32 layanan), `/api/bus/koridor`, `/api/bus/live`, `/api/bus/akap`
   (1.484 bus live saat dites 2026-12-08), plus status bus di `/health`.
+- **Streaming (v1.5.0):** `GET /api/bus/stream?service=...&code=...&koridor=...`
+  (atau `?service=akap&bbox=...`) — SSE, snapshot posisi tiap 12 detik dari
+  cache backend (live 30–45 dtk) + heartbeat 6 detik. Frontend
+  menggerakkan marker mulus: lerp ~2 detik ke posisi baru, lalu
+  dead-reckoning dari kecepatan + arah; jeda saat tab hidden / layer mati;
+  polling 30 detik sebagai fallback bila SSE gagal. Cap 2.000 marker.
 - **Bug upstream yang diperbaiki proxy:** di BRT & Teman Bus, field
   latitude/longitude tertukar — proxy menukar kembali berdasarkan rentang
   Indonesia (lat [-11, 6], lon [95, 141]); AKAP sudah benar. Detail:
@@ -178,8 +189,16 @@ Python yang sudah ada); lalu daftarkan toggle, marker, legenda, dan sumbernya.
 - **v1.3** (2026-12-08) — layer Koperasi Desa Merah Putih: 83.308 kopdes se-Indonesia (SIMKOPDES snapshot 13 Agu 2026, 1.039 titik gerai asli, label kejujuran di panel detail); min zoom 7 + cap 2.000 marker per viewport; masuk pencarian; footer + README diperbarui.
 - **v1.3.1** (2026-12-08) — panel detail Kopdes disamakan dengan gaya KOMODITAS v1.7: chip Layer + Total nasional, kotak kejujuran di atas baris, Jenis titik jadi baris (bukan badge), footer sumber + tautan Data titik (Parquet).
 - **v1.3.2** (2026-12-08) — perbaiki klik hasil pencarian terpadu yang mati: `renderList()` dulu mengikat `onclick` ke semua `.item` di halaman (termasuk hasil pencarian di `#searchRes`), menimpa handler pencarian — sekarang dibatasi ke `#list` saja.
+- **v1.5.0** (2026-12-08) — streaming GPS bus: `GET /api/bus/stream` (SSE,
+  snapshot tiap 12 detik + heartbeat 6 detik, dari cache backend) di
+  `proxy/proxy.py` dan `server.js`; frontend memakai EventSource saat layer
+  Bus nyala — marker dipertahankan per id, lerp ~2 detik + dead-reckoning
+  dari kecepatan/arah, putar ikon mengikuti heading, jeda saat tab hidden /
+  layer mati, fallback polling 30 detik bila SSE gagal; panel detail bus
+  kini menampilkan koordinat lat/lon; nginx `location = /api/bus/stream`
+  (proxy_buffering off, read timeout 3600 dtk).
 - **v1.4.0** (2026-12-08) — layer Bus (MitraDarat FMS): 5 layanan (BRT Nusantara, Teman Bus, KSPN, Perintis, AKAP), pilih layanan + koridor, polling live per viewport (30 detik), cap 2.000 marker, warna beda per layanan, detail plat/kecepatan/arah/update terakhir + sumber MitraDarat FMS; pencarian plat bus masuk pencarian terpadu (AKAP via `?q=`); "tidak ada bus live" ditampilkan sebagai pesan ramah, bukan error. Koordinat sudah dikoreksi backend (lat/lon BRT & Teman Bus tertukar di API mentah).
-- **Backend bus (2026-12-08, frontend tidak berubah):** endpoint bus MitraDarat FMS di `proxy/proxy.py` — `/api/bus/services`, `/api/bus/koridor`, `/api/bus/live`, `/api/bus/akap` + status bus di `/health`; koreksi lat/lon tertukar (BRT & Teman Bus) di backend; layer peta bus menyusul.
+- **Backend bus (2026-12-08, layer peta menyusul di v1.4.0):** endpoint bus MitraDarat FMS di `proxy/proxy.py` — `/api/bus/services`, `/api/bus/koridor`, `/api/bus/live`, `/api/bus/akap` + status bus di `/health`; koreksi lat/lon tertukar (BRT & Teman Bus) di backend.
 - **Backend mandiri + jalan lokal (2026-12-07, frontend tetap v1.2):** NUSANTARA lepas dari proxy SEGARA (:8092) dan ANGKASA (:8093) — backend sendiri `proxy/proxy.py` di :8094 (juga menyajikan `index.html`), alternatif Node `server.js`, plus mode buka-langsung `index.html` (file://) lewat `API_BASE` + CORS. Detail: [ARCHITECTURE.md §7–§9](ARCHITECTURE.md).
 
 Pemakaian pribadi, non-komersial. Sebagian feed tidak resmi dan bisa berubah atau
