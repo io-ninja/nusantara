@@ -75,12 +75,25 @@ Detail lengkap (endpoint, parameter, cache, aturan dedupe) ada di
 - **Endpoint proxy:** `/api/bus/services` (BRT 17, Teman Bus 7, KSPN 15,
   Perintis 32 layanan), `/api/bus/koridor`, `/api/bus/live`, `/api/bus/akap`
   (1.484 bus live saat dites 2026-12-08), plus status bus di `/health`.
-- **Streaming (v1.5.0):** `GET /api/bus/stream?service=...&code=...&koridor=...`
+- **Streaming (v1.5.0, diperbaiki v1.6.0):** `GET /api/bus/stream?service=...&code=...&koridor=...`
   (atau `?service=akap&bbox=...`) — SSE, snapshot posisi tiap 12 detik dari
   cache backend (live 30–45 dtk) + heartbeat 6 detik. Frontend
   menggerakkan marker mulus: lerp ~2 detik ke posisi baru, lalu
-  dead-reckoning dari kecepatan + arah; jeda saat tab hidden / layer mati;
-  polling 30 detik sebagai fallback bila SSE gagal. Cap 2.000 marker.
+  dead-reckoning dari kecepatan + arah (cap 60 detik); jeda saat tab hidden /
+  layer mati; polling 30 detik sebagai fallback bila SSE gagal. Cap 2.000 marker.
+  **v1.6.0 memperbaiki defek v1.5.0** (marker tampak diam lalu loncat karena
+  snapshot identik tiap 12 detik selalu me-reset animasi dan membatalkan
+  dead-reckoning): snapshot identik kini tidak me-reset animasi; heading
+  dibekukan saat kecepatan <5 km/j; bus dengan `last_update` >10 menit
+  ditampilkan redup/abu-abu dengan catatan "data lama" dan tidak di-dead-reckon.
+- **Jalur koridor + halte (v1.6.0, non-AKAP):** `GET /api/bus/koridor/route?service=...&code=...&koridor=...`
+  — FMS tidak memberi geometri/halte, jadi jalur diambil dari MOTIS (GTFS
+  bila ada: Trans Semarang koridor 1 = trayek resmi 49 titik + 49 halte)
+  atau OSRM (rute jalan raya, perkiraan — Teman Bus Banyumas K1BM, KSPN)
+  + halte MOTIS `map/stops` di dekat garis; cache 24 jam. AKAP tidak punya
+  trayek tetap: tanpa garis, hanya marker bergerak. Garis digambar warna
+  koridor + halte sebagai penanda putih yang bisa diklik. Detail:
+  [ARCHITECTURE.md §10.8](ARCHITECTURE.md).
 - **Bug upstream yang diperbaiki proxy:** di BRT & Teman Bus, field
   latitude/longitude tertukar — proxy menukar kembali berdasarkan rentang
   Indonesia (lat [-11, 6], lon [95, 141]); AKAP sudah benar. Detail:
@@ -189,6 +202,18 @@ Python yang sudah ada); lalu daftarkan toggle, marker, legenda, dan sumbernya.
 - **v1.3** (2026-12-08) — layer Koperasi Desa Merah Putih: 83.308 kopdes se-Indonesia (SIMKOPDES snapshot 13 Agu 2026, 1.039 titik gerai asli, label kejujuran di panel detail); min zoom 7 + cap 2.000 marker per viewport; masuk pencarian; footer + README diperbarui.
 - **v1.3.1** (2026-12-08) — panel detail Kopdes disamakan dengan gaya KOMODITAS v1.7: chip Layer + Total nasional, kotak kejujuran di atas baris, Jenis titik jadi baris (bukan badge), footer sumber + tautan Data titik (Parquet).
 - **v1.3.2** (2026-12-08) — perbaiki klik hasil pencarian terpadu yang mati: `renderList()` dulu mengikat `onclick` ke semua `.item` di halaman (termasuk hasil pencarian di `#searchRes`), menimpa handler pencarian — sekarang dibatasi ke `#list` saja.
+- **v1.6.0** (2026-12-08) — perbaikan animasi streaming bus + jalur koridor
+  & halte: (1) snapshot SSE identik tidak lagi me-reset animasi (akar defek
+  "marker diam lalu loncat" v1.5.0), heading beku saat <5 km/j, bus basi
+  >10 menit diredupkan + tidak di-dead-reckon, cap dead-reckoning 30→60
+  detik, loop `requestAnimationFrame` tahan terhadap throw + watchdog 1
+  detik; (2) `GET /api/bus/koridor/route` (proxy + `server.js`) + gambar
+  garis koridor warna koridor & halte klikable di peta — sumber MOTIS GTFS
+  (Trans Semarang) atau OSRM jalan raya + halte MOTIS (Teman Bus, KSPN),
+  cache 24 jam; AKAP tanpa garis. Perangkap yang ketemu saat pengujian:
+  pencocokan terminal sempat salah ambil Terminal Banyumanik (Semarang)
+  untuk koridor Banyumas — diperbaiki dengan kata pembeda nama + jangkar
+  kota layanan (lihat ARCHITECTURE.md §10.8).
 - **v1.5.0** (2026-12-08) — streaming GPS bus: `GET /api/bus/stream` (SSE,
   snapshot tiap 12 detik + heartbeat 6 detik, dari cache backend) di
   `proxy/proxy.py` dan `server.js`; frontend memakai EventSource saat layer

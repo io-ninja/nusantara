@@ -8,8 +8,9 @@
  * v1.3.1 (83.308 titik, embedded gzip+base64 di index.html — tidak butuh
  * endpoint API tambahan; server ini membaca index.html dari disk setiap
  * request, jadi rebuild template.html + build.py langsung tersaji) dan layer
- * Bus MitraDarat FMS v1.4.0 (lihat bagian "Bus" di bawah — paritas penuh
- * dengan proxy/proxy.py sejak 2026-12-08).
+ * Bus MitraDarat FMS v1.6.0 (lihat bagian "Bus" di bawah — paritas penuh
+ * dengan proxy/proxy.py sejak 2026-12-08, termasuk /api/bus/koridor/route
+ * untuk jalur koridor + halte dan perbaikan animasi streaming).
  *
  * Cara pakai (di folder hasil unzip):
  *   node server.js
@@ -704,6 +705,319 @@ async function fmsAkap() {
   });
 }
 
+// ---------- Jalur koridor + halte (MOTIS / OSRM) — v1.6.0 ----------
+// FMS TIDAK memberi geometri jalur maupun halte (endpoint koridor hanya
+// mengembalikan teks: koridor, rute, origin, toward, warna, jam). Jalur
+// diambil dari MOTIS (milik Asca, OSM+GTFS) bila ada, kalau tidak dari
+// OSRM (rute jalan raya) + halte MOTIS map/stops di dekat garis.
+// Paritas dengan proxy/proxy.py; kredensial MOTIS dari environment
+// (MOTIS_API_BASE / MOTIS_USER / MOTIS_PASS), tidak pernah dicatat.
+const MOTIS_BASE = (process.env.MOTIS_API_BASE || "https://gtmt.nginovasi.id").replace(/\/+$/, "");
+const OSRM_URL = "https://router.project-osrm.org/route/v1/driving";
+
+function motisHeaders() {
+  const h = { "User-Agent": "nusantara/1.6" };
+  const user = process.env.MOTIS_USER;
+  const pw = process.env.MOTIS_PASS;
+  if (user && pw) h.Authorization = "Basic " + Buffer.from(`${user}:${pw}`).toString("base64");
+  return h;
+}
+
+async function motisGet(pathName, params, timeoutMs = 30000) {
+  let url = MOTIS_BASE + pathName;
+  if (params) url += "?" + new URLSearchParams(params).toString();
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { headers: motisHeaders(), signal: ctrl.signal });
+    if (!res.ok) throw new Error(`MOTIS ${pathName} HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+async function motisGeocode(q, n = 5) {
+  try {
+    const d = await motisGet("/api/v1/geocode", { text: q, numResults: String(n) });
+    const arr = Array.isArray(d) ? d : (d.results || []);
+    const out = [];
+    for (const r of arr) {
+      if (typeof r.lat === "number" && typeof r.lon === "number") {
+        out.push({ name: r.name, lat: r.lat, lon: r.lon, type: r.type, stopId: r.id,
+                   modes: (r.modes || []).map((m) => String(m).toUpperCase()) });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function decodePolyline(s, precision = 6) {
+  // Google encoded polyline -> [[lat, lon], ...] (MOTIS pakai precision 6).
+  const out = [];
+  let lat = 0, lon = 0, i = 0;
+  const f = 10 ** precision;
+  while (i < s.length) {
+    for (let which = 0; which < 2; which++) {
+      let shift = 0, res = 0;
+      for (;;) {
+        const b = s.charCodeAt(i++) - 63;
+        res |= (b & 0x1f) << shift;
+        shift += 5;
+        if (b < 0x20) break;
+      }
+      const d = (res & 1) ? ~(res >> 1) : (res >> 1);
+      if (which === 0) lat += d; else lon += d;
+    }
+    out.push([lat / f, lon / f]);
+  }
+  return out;
+}
+
+function segDistM(p, a, b) {
+  // Jarak (meter) titik p ke segmen a-b, pendekatan equirectangular.
+  const lat0 = (p[0] * Math.PI) / 180;
+  const xy = (q) => [(q[1] - p[1]) * 111320 * Math.cos(lat0), (q[0] - p[0]) * 110540];
+  const [ax, ay] = xy(a);
+  const [bx, by] = xy(b);
+  const dx = bx - ax, dy = by - ay;
+  const l2 = dx * dx + dy * dy;
+  const t = l2 === 0 ? 0 : Math.max(0, Math.min(1, (-ax * dx + -ay * dy) / l2));
+  return Math.hypot(ax + dx * t, ay + dy * t);
+}
+
+function distToPolylineM(p, poly) {
+  if (!poly.length) return 1e9;
+  if (poly.length === 1) return segDistM(p, poly[0], poly[0]);
+  let best = 1e9;
+  for (let i = 0; i < poly.length - 1; i++) best = Math.min(best, segDistM(p, poly[i], poly[i + 1]));
+  return best;
+}
+
+const GENERIC_TERMINAL_WORDS = new Set(["terminal", "halte", "stasiun", "shelter", "pool", "tipe"]);
+
+function distinctiveTokens(name) {
+  // Kata pembeda dari nama terminal: buang kata generik ('terminal',
+  // 'halte', ...) yang ada di hampir semua nama dan menyesatkan skor.
+  return ((name || "").toLowerCase().match(/[a-z0-9]+/g) || [])
+    .filter((w) => !GENERIC_TERMINAL_WORDS.has(w));
+}
+
+const cityAnchorCache = new Map();
+
+async function cityAnchor(city) {
+  // Koordinat kota/kabupaten layanan (geocode MOTIS) sebagai jangkar:
+  // terminal koridor harus berada di dekat kota layanannya. Tanpa jangkar,
+  // 'Terminal Pasar Pon' (Banyumas) bisa salah cocok ke 'Terminal
+  // Banyumanik' (Semarang) — keduanya STOP+BUS dan sama-sama mengandung
+  // kata 'terminal' (kasus nyata TBBS/K1BM, 2026-12-08).
+  if (!city) return null;
+  const key = city.trim().toLowerCase();
+  if (cityAnchorCache.has(key)) return cityAnchorCache.get(key);
+  const clean = city.replace("KAB.", "").replace("KOTA", "").replace("Kab.", "").trim().replace(/^[ .]+|[ .]+$/g, "");
+  let anchor = null;
+  for (const c of await motisGeocode(clean, 3)) {
+    if (typeof c.lat === "number") { anchor = c; break; }
+  }
+  cityAnchorCache.set(key, anchor);
+  return anchor;
+}
+
+async function pickTerminal(name, city, other = null) {
+  // Geocode ujung koridor. Varian query + skor: STOP+BUS didahulukan,
+  // kata pembeda nama harus cocok (bukan sekadar 'terminal'), dekat
+  // dengan kota layanan dan dengan ujung satunya didahulukan.
+  if (!name) return null;
+  let cityClean = "";
+  if (city) cityClean = city.replace("KAB.", "").replace("KOTA", "").replace("Kab.", "").trim().replace(/^[ .]+|[ .]+$/g, "");
+  const tokens = distinctiveTokens(name);
+  const distinct = tokens.join(" ");
+  const queries = [];
+  for (const q of [`${distinct} ${cityClean}`.trim(), `${name} ${cityClean}`.trim(), distinct, name.trim()]) {
+    if (q && !queries.includes(q)) queries.push(q);
+  }
+  if (!name.toLowerCase().startsWith("terminal")) {
+    const q = `Terminal ${name} ${cityClean}`.trim();
+    if (!queries.includes(q)) queries.push(q);
+  }
+  const cands = [];
+  for (const q of queries) cands.push(...(await motisGeocode(q)));
+  if (!cands.length) return null;
+  const anchor = await cityAnchor(city);
+  const score = (c) => {
+    let s = 0;
+    if (c.type === "STOP") s += 3;
+    if (c.modes.includes("BUS")) s += 2;
+    const nm = (c.name || "").toLowerCase();
+    if (tokens.length) {
+      const hits = tokens.filter((t) => nm.includes(t)).length;
+      if (hits === 0) return -99; // tidak mengandung satu pun kata pembeda -> tolak
+      s += 2 * hits;
+      if (hits === tokens.length) s += 2;
+    }
+    if (anchor) {
+      const d = Math.hypot((c.lat - anchor.lat) * 111, (c.lon - anchor.lon) * 111);
+      if (d <= 100) s += 3;
+      else if (d > 200) s -= 5;
+    }
+    if (other) {
+      const d = Math.hypot((c.lat - other.lat) * 111, (c.lon - other.lon) * 111);
+      if (d > 0.5 && d < 300) s += 2;
+      else if (d >= 300) s -= 5;
+    }
+    return s;
+  };
+  cands.sort((a, b) => score(b) - score(a));
+  return score(cands[0]) > 0 ? cands[0] : null;
+}
+
+async function motisPlanBus(a, b) {
+  // Rencanakan rute A->B lewat MOTIS; kembalikan leg BUS + polyline + stops
+  // dari itinerary pertama yang punya leg BUS, atau null.
+  let d;
+  try {
+    d = await motisGet("/api/v6/plan", {
+      fromPlace: a.stopId && a.type === "STOP" ? a.stopId : `${a.lat},${a.lon}`,
+      toPlace: b.stopId && b.type === "STOP" ? b.stopId : `${b.lat},${b.lon}`,
+      numItineraries: "3", withFares: "false",
+    }, 60000);
+  } catch {
+    return null;
+  }
+  for (const it of (d.itineraries || [])) {
+    for (const leg of (it.legs || [])) {
+      if (!["BUS", "TRANSIT"].includes(String(leg.mode).toUpperCase())) continue;
+      const lg = leg.legGeometry || {};
+      let poly = [];
+      try {
+        poly = decodePolyline(lg.points || "", Number(lg.precision) || 6);
+      } catch {
+        poly = [];
+      }
+      if (poly.length < 2) continue;
+      const stops = [];
+      const seen = new Set();
+      for (const st of [leg.from, ...(leg.intermediateStops || []), leg.to]) {
+        if (!st || typeof st !== "object" || st.lat == null) continue;
+        const key = st.stopId || `${st.name}|${st.lat.toFixed(4)}|${st.lon.toFixed(4)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        stops.push({ name: st.name || "Halte", lat: st.lat, lon: st.lon, stopId: st.stopId || null });
+      }
+      return { leg, polyline: poly, stops,
+               route: leg.displayName || leg.routeShortName || null,
+               agency: leg.agencyName || null };
+    }
+  }
+  return null;
+}
+
+async function motisStopsNear(poly, maxM = 200, cap = 60) {
+  // Halte (MOTIS map/stops, berbasis OSM) di dekat garis rute.
+  if (poly.length < 2) return [];
+  const lats = poly.map((p) => p[0]);
+  const lons = poly.map((p) => p[1]);
+  let d;
+  try {
+    d = await motisGet("/api/v6/map/stops", {
+      min: `${Math.min(...lats) - 0.03},${Math.min(...lons) - 0.03}`,
+      max: `${Math.max(...lats) + 0.03},${Math.max(...lons) + 0.03}`,
+    });
+  } catch {
+    return [];
+  }
+  const arr = Array.isArray(d) ? d : (d.stops || []);
+  const scored = [];
+  for (const st of arr) {
+    if (st.lat == null) continue;
+    const modes = (st.modes || []).map((m) => String(m).toUpperCase());
+    const dist = distToPolylineM([st.lat, st.lon], poly);
+    if (dist > maxM) continue;
+    if (!modes.includes("BUS") && dist > 100) continue;
+    scored.push([dist, { name: st.name || "Halte", lat: st.lat, lon: st.lon, stopId: st.stopId || null }]);
+  }
+  scored.sort((x, y) => x[0] - y[0]);
+  const out = [];
+  const seen = new Set();
+  for (const [, st] of scored) {
+    const key = `${st.name.toLowerCase()}|${st.lat.toFixed(4)}|${st.lon.toFixed(4)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(st);
+    if (out.length >= cap) break;
+  }
+  return out;
+}
+
+async function osrmRoute(a, b) {
+  // Rute jalan raya via OSRM publik -> polyline [[lat, lon]] atau null.
+  const url = `${OSRM_URL}/${a.lon},${a.lat};${b.lon},${b.lat}?overview=full&geometries=geojson`;
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 30000);
+  try {
+    const res = await fetch(url, { headers: { "User-Agent": UA }, signal: ctrl.signal });
+    const d = await res.json();
+    const routes = d.routes || [];
+    if (!routes.length) return null;
+    const coords = routes[0].geometry.coordinates;
+    return coords.filter((c) => c.length === 2).map((c) => [c[1], c[0]]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+async function fmsKoridorRoute(service, code, koridor) {
+  // Jalur + halte satu koridor (cache 24 jam). Prioritas: (a) MOTIS GTFS
+  // — geometri trayek resmi + halte dari leg BUS; (b) OSRM (rute jalan raya,
+  // perkiraan) + halte MOTIS map/stops di dekat garis. AKAP tidak punya
+  // koridor dan tidak pernah masuk ke sini.
+  return cached(`fms:route:${service}:${code}:${koridor}`, 86400, async () => {
+    const korList = await fmsKoridor(service, code);
+    const item = korList.find((k) => String(k.koridor) === String(koridor));
+    if (!item) {
+      return { service, code, koridor, polyline: [], stops: [], source: "none", note: "Koridor tidak ditemukan." };
+    }
+    const base = { service, code, koridor, rute: item.rute, origin: item.origin, toward: item.toward, color: item.color };
+    let city = null;
+    try {
+      const services = await fmsServices();
+      for (const s of services) {
+        for (const lay of (s.layanan || [])) {
+          if (String(lay.code) === String(code)) city = lay.city;
+        }
+      }
+    } catch {}
+    const a = await pickTerminal(item.origin, city);
+    const b = a ? await pickTerminal(item.toward, city, a) : null;
+    if (!a || !b) {
+      return { ...base, polyline: [], stops: [], source: "none", note: "Terminal koridor ini tidak ditemukan di peta." };
+    }
+    // (a) MOTIS GTFS
+    let res = null;
+    try {
+      res = await motisPlanBus(a, b);
+    } catch {
+      res = null;
+    }
+    if (res) {
+      return { ...base, polyline: res.polyline, stops: res.stops, source: "motis-gtfs",
+               note: `Jalur trayek resmi (${res.agency || ""} ${res.route || ""}).`.trim() };
+    }
+    // (b) OSRM + halte MOTIS di dekat garis
+    const poly = await osrmRoute(a, b);
+    if (poly && poly.length >= 2) {
+      const stops = await motisStopsNear(poly);
+      return { ...base, polyline: poly, stops, source: "osrm",
+               note: "Jalur = rute jalan raya (perkiraan), bukan trayek resmi." };
+    }
+    return { ...base, polyline: [], stops: [], source: "none", note: "Jalur koridor ini belum tersedia." };
+  });
+}
+
 // ---------- server ----------
 function sendJson(res, obj, code = 200) {
   const body = Buffer.from(JSON.stringify(obj));
@@ -763,6 +1077,28 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, { service, code, koridor: kor, total: kor.length, ts: Math.floor(Date.now() / 1000) });
       } catch (e) {
         return sendJson(res, { error: String(e) }, 502);
+      }
+    }
+    if (u.pathname === "/api/bus/koridor/route") {
+      // Jalur + halte satu koridor (v1.6.0, non-AKAP). FMS tidak memberi
+      // geometri/halte, jadi diambil dari MOTIS (GTFS bila ada) atau OSRM
+      // (rute jalan, perkiraan) — lihat fmsKoridorRoute. AKAP: 400.
+      const service = q.get("service") || "";
+      const code = q.get("code") || "";
+      const koridor = q.get("koridor") || "";
+      if (service === "akap") {
+        return sendJson(res, { error: "AKAP tidak punya koridor / jalur tetap" }, 400);
+      }
+      if (!FMS_SERVICES[service] || !code || !koridor) {
+        return sendJson(res, { error: "butuh ?service=brt|tbs|kspn|perintis&code=...&koridor=..." }, 400);
+      }
+      try {
+        const route = await fmsKoridorRoute(service, code, koridor);
+        route.ts = Math.floor(Date.now() / 1000);
+        return sendJson(res, route);
+      } catch (e) {
+        return sendJson(res, { service, code, koridor, polyline: [], stops: [], source: "none",
+          note: "Jalur koridor ini belum tersedia: " + String(e).slice(0, 120), ts: Math.floor(Date.now() / 1000) });
       }
     }
     if (u.pathname === "/api/bus/live") {

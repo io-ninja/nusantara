@@ -8,7 +8,7 @@ data berasal, lewat endpoint apa, dan bagaimana data itu mengalir** — supaya s
 
 Repo: https://github.com/io-ninja/nusantara (private)
 Live: https://nusantara.i-o.my.id
-Versi berjalan: NUSANTARA v1.5.0 (streaming GPS bus MitraDarat FMS, 2026-12-08)
+Versi berjalan: NUSANTARA v1.6.0 (perbaikan animasi streaming bus + jalur koridor & halte, 2026-12-08)
 
 ## Overview
 
@@ -429,7 +429,8 @@ Backend (2026-12-08); layer peta + pencarian bus di frontend v1.4.0 (2026-12-08,
 | `GET /api/bus/koridor?service=brt\|tbs\|kspn\|perintis&code=...` | Koridor/trayek satu layanan: `koridor`, `rute`, `origin`, `toward`, `color`, `jam_operasional`, `is_operasional` | 1 jam |
 | `GET /api/bus/live?service=...&code=...&koridor=...` | Posisi live satu koridor, sudah dinormalisasi | 30 dtk |
 | `GET /api/bus/akap?bbox=S,W,N,E&q=...` | Semua bus AKAP live (1.484 saat dites 2026-12-08); `bbox` + `q` (cari plat/label) opsional | 45 dtk |
-| `GET /api/bus/stream?service=...&code=...&koridor=...` atau `?service=akap&bbox=...` | SSE bus live (v1.5.0): snapshot tiap 12 dtk + heartbeat 6 dtk, dari cache di atas (detail: §10.7) | 12 dtk |
+| `GET /api/bus/stream?service=...&code=...&koridor=...` atau `?service=akap&bbox=...` | SSE bus live (v1.5.0, diperbaiki v1.6.0): snapshot tiap 12 dtk + heartbeat 6 dtk, dari cache di atas (detail: §10.7) | 12 dtk |
+| `GET /api/bus/koridor/route?service=...&code=...&koridor=...` | Jalur koridor + halte, non-AKAP (v1.6.0): `{polyline:[[lat,lon]...], stops:[{name,lat,lon}], source, note}` — sumber MOTIS GTFS atau OSRM + halte MOTIS (detail: §10.8); AKAP → HTTP 400 | 24 jam |
 | `GET /health` | Tambahan field `bus`: `{"ok": true, "services": {brt, tbs, kspn, perintis}}` atau `{"ok": false, "error": ...}` | — |
 
 Semua posisi dinormalisasi ke `{id, label, bus, plate, service, layanan,
@@ -500,12 +501,37 @@ sumber. "Streaming" di sini dibangun di atas polling, di sisi backend:
   `requestAnimationFrame` menggerakkan marker dengan lerp smoothstep
   ~2 detik; setelah sampai, marker lanjut **dead-reckoning** dari
   `speed` (km/j) + `heading` (`direct`, derajat) sampai snapshot
-  berikutnya, dibatasi 30 detik supaya bus yang berhenti/berbelok tidak
-  kabur. Ikon bus diputar mengikuti heading tiap frame. Bila tidak ada
+  berikutnya, dibatasi 60 detik supaya bus yang berhenti/berbelok tidak
+  kabur (v1.6.0; v1.5.0 batasnya 30 detik). Ikon bus diputar mengikuti heading tiap frame. Bila tidak ada
   event 10 detik setelah dibuka (mis. nginx mengembalikan HTML karena
   rute stream belum terpasang), stream ditutup dan polling 30 detik
   mengambil alih; watchdog mematikan stream yang macet >45 detik.
   Stream dijeda saat tab hidden (`visibilitychange`) / layer mati.
+- **Perbaikan v1.6.0 — akar defek "marker diam lalu loncat" (verifikasi
+  browser 2026-12-08 15:03–15:08):** backend mengirim snapshot tiap 12
+  detik dari cache 30 detik, sementara FMS memperbarui tiap bus hanya
+  tiap beberapa menit — sebagian besar snapshot **identik** (posisi,
+  kecepatan, arah, `last_update` sama persis; terbukti via curl: 0 dari
+  27 bus TSMG/1 bergerak dalam 15 detik). `applyBusSnapshot` v1.5.0
+  tanpa syarat me-reset animasi dari posisi tampil ke posisi snapshot,
+  sehingga tiap snapshot identik menarik marker kembali ke titik lama
+  dan membatalkan dead-reckoning yang sedang berjalan — gerak bersih
+  ≈ 0, marker tampak diam lalu loncat saat FMS akhirnya update. v1.6.0:
+  snapshot identik (`last_update` sama + posisi dalam ~5,5 m) **tidak**
+  me-reset animasi — hanya speed/heading/stale animasi yang berjalan
+  yang diperbarui. Dua perbaikan data di paket yang sama: (a) heading
+  **dibekukan** bila kecepatan <5 km/j (arah GPS berisik saat bus
+  berhenti — contoh nyata K1 05: 296° → 7° saat speed 0); (b) bus
+  dengan `last_update` >10 menit ditandai `stale`: ikon abu-abu redup,
+  panel detail menambah catatan "data lama", dan **tidak di-dead-reckon**
+  (ditahan di posisi terakhir yang diketahui). Ketahanan loop: `busTick`
+  dibungkus try/catch + finally yang selalu menjadwalkan ulang
+  `requestAnimationFrame` (satu throw dulu mematikan loop selamanya),
+  ditambah watchdog 1 detik yang menghidupkan ulang loop bila
+  `busRaf == null` saat layer menyala. Diverifikasi dengan harness Node
+  (matematika lerp/DR, snapshot identik tidak snap-back, heading beku,
+  bus basi ditahan, loop selamat dari throw) — **verifikasi gerakan di
+  browser nyata tetap harus dilakukan** (parent).
 - **nginx** (`default.conf`): `location = /api/bus/stream` (exact match,
   menang atas prefix `/api/bus`) dengan `proxy_buffering off`,
   `proxy_cache off`, `proxy_read_timeout 3600s`, HTTP/1.1 + `Connection:
@@ -521,3 +547,67 @@ sumber. "Streaming" di sini dibangun di atas polling, di sisi backend:
   stream AKAP berbbox mengembalikan bus di dalam bbox; lewat situs live
   + nginx (`https://nusantara.i-o.my.id/api/bus/stream?...`) event
   pertama tiba langsung (buffering off terbukti).
+
+### 10.8 Jalur koridor + halte (v1.6.0, 2026-12-08)
+
+FMS **tidak** memberi geometri jalur maupun halte — endpoint koridor hanya
+mengembalikan teks (`koridor`, `rute`, `origin`, `toward`, `color`,
+`jam_operasional`, `is_operasional`). Jalur harus dicari di tempat lain:
+
+- **Endpoint:** `GET /api/bus/koridor/route?service=brt|tbs|kspn|perintis&code=...&koridor=...`
+  → `{service, code, koridor, rute, origin, toward, color, polyline: [[lat, lon]...],
+  stops: [{name, lat, lon, stopId}], source, note, ts}`. Cache 24 jam
+  (`fms:route:...`). AKAP → HTTP 400 (tidak punya trayek tetap — hanya
+  marker bergerak, tanpa garis). Koridor tidak ditemukan / terminal tidak
+  ketemu → HTTP 200 dengan `polyline: []`, `stops: []`, `source: "none"` +
+  `note` penjelasan (bukan error, supaya frontend tidak jatuh).
+- **Prioritas sumber.** (a) **MOTIS GTFS** (milik Asca, `https://gtmt.nginovasi.id`,
+  Basic auth dari env `MOTIS_API_BASE` / `MOTIS_USER` / `MOTIS_PASS` —
+  kredensial hanya di `.env` mode 600 di VPS, tidak pernah dicetak/di-log):
+  geocode `origin` + `toward` via `/api/v1/geocode`, rencanakan rute via
+  `/api/v6/plan`, ambil geometri leg BUS (`legGeometry.points`, polyline
+  Google precision 6) + halte dari `from` / `intermediateStops` / `to`.
+  (b) Bila MOTIS tidak punya rute GTFS: **OSRM publik**
+  (`router.project-osrm.org`, rute jalan raya driving) untuk garis +
+  halte dari MOTIS `/api/v6/map/stops` di bbox garis (±0,03°), yang
+  berjarak ≤200 m dari garis (≤100 m bila tanpa mode BUS), dedup maks 60.
+  Catatan `note` selalu jujur soal sumber: jalur OSRM diberi label
+  "Jalur = rute jalan raya (perkiraan), bukan trayek resmi." — **bukan
+  trayek resmi**, jangan diklaim sebaliknya. GPS trail bus live **tidak**
+  dipakai sebagai garis (mulai kosong, hanya akan jadi pelengkap).
+- **Pencocokan terminal (`_pick_terminal` / `pickTerminal`) — perangkap
+  nyata, diperbaiki 2026-12-08:** skor awal memakai kata pertama nama
+  ("terminal") + STOP+BUS, sehingga `TERMINAL PASAR PON` (Banyumas)
+  salah cocok ke `Terminal Banyumanik - Transit 2` (Semarang) dan
+  `TERMINAL AJIBARANG` ke `Terminal Bunder` (Gresik) — lalu MOTIS
+  merencanakan rute **Trans Semarang Kor-2 yang salah** untuk koridor
+  Teman Bus Banyumas K1BM. Perbaikan: (1) kata generik (`terminal`,
+  `halte`, `stasiun`, `shelter`, `pool`, `tipe`) dibuang — kandidat
+  wajib mengandung minimal satu **kata pembeda** nama (mis. `pasar`,
+  `pon`); (2) **jangkar kota**: kota layanan di-geocode sekali
+  (mis. `BANYUMAS`) dan kandidat ≤100 km dari jangkar dapat +3,
+  >200 km dapat −5; (3) varian query ditambah frasa pembeda tanpa
+  kota ("pasar pon"). Setelah perbaikan: K1BM benar memilih Halte
+  Pasar Pon (-7,4236, 109,2210) + Terminal Ajibarang (-7,4166,
+  109,0776) → MOTIS tidak punya rute GTFS Banyumas → fallback OSRM.
+- **Hasil per layanan (dites live dari VPS, 2026-12-08 ~15:30 WIB):**
+
+  | Koridor | Sumber | Polyline | Halte | Catatan |
+  |---|---|---|---|---|
+  | BRT TSMG/1 (Mangkang–Penggaron) | `motis-gtfs` | 49 titik | 49 | Jalur trayek resmi (Trans Semarang Kor-1); Terminal Mangkang → Texmaco → Irigasi 1 → Pasar Mangkang 2 … |
+  | Teman Bus TBBS/K1BM (Pasar Pon–Ajibarang) | `osrm` | 356 titik | 1 | Rute jalan raya (perkiraan); hanya Halte Pasar Pon yang ketemu ≤200 m dari garis — cakupan halte OSM Banyumas tipis |
+  | KSPN MDN/ID-SU-K01 (Silangit–Medan) | `osrm` | 7.183 titik | 5 | Rute jalan raya (perkiraan); halte: Sei Rampah, HALTE STASIUN KERETA API, HALTE SIMPANG PAHLAWAN 2, … |
+  | Perintis BNA/ID-AC-P03 | `none` | 0 | 0 | "Koridor tidak ditemukan" — FMS saat dites mengembalikan **0 koridor** untuk Perintis BNA (konsisten dengan §10.6: layanan ini sedang tidak mengirim data koridor) |
+
+- **Frontend** (`template.html`): `loadBusRoute()` dipanggil dari
+  `busSourceChanged()` (ganti layanan/koridor) — mengambil rute sekali per
+  koridor (`busRouteKey`), menggambar casing gelap (weight 7) + garis
+  warna koridor (weight 4) + halte sebagai `circleMarker` putih (radius 5,
+  tooltip nama, klik → panel detail halte via `showBusStop()`). Garis
+  hidup di `busRouteLayer` terpisah: ditambah saat layer Bus menyala,
+  dibersihkan saat ganti koridor / ganti ke AKAP / layer dimatikan.
+  Catatan sumber ditampilkan di `#busRouteNote` di bawah pemilih koridor.
+  Tidak ada binding `.item` global baru — perbaikan klik pencarian
+  v1.3.2 tidak tersentuh.
+- **Paritas:** `server.js` memuat logika yang sama (`motisPlanBus`,
+  `osrmRoute`, `fmsKoridorRoute`, endpoint yang sama) untuk jalan lokal.
