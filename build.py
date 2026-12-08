@@ -4,6 +4,7 @@ import base64, gzip, json, os
 
 BASE = "/home/hatch/workspace/168railway-scrape/data"
 KOM_PATH = "/home/hatch/workspace/supoor/data-komoditas/komoditas-points.json"
+KOPDES_PATH = "/home/hatch/workspace/kopdes-indonesia/kopdes-points.json"
 OUT_DIR = "/home/hatch/workspace/nusantara-app"
 
 def r5(x):
@@ -35,11 +36,16 @@ def main():
     b64 = base64.b64encode(gzip.compress(raw, compresslevel=9)).decode("ascii")
     kom_raw = open(KOM_PATH, "rb").read()
     kom_b64 = base64.b64encode(gzip.compress(kom_raw, compresslevel=9)).decode("ascii")
+    kopdes_raw = open(KOPDES_PATH, "rb").read()
+    kopdes = json.loads(kopdes_raw)
+    kopdes_b64 = base64.b64encode(gzip.compress(kopdes_raw, compresslevel=9)).decode("ascii")
     template = open(os.path.join(OUT_DIR, "template.html"), encoding="utf-8").read()
-    assert "__DATA_B64__" in template and "__KOM_B64__" in template
+    assert "__DATA_B64__" in template and "__KOM_B64__" in template and "__KOPDES_B64__" in template and "__KOPDES_TOTAL__" in template
     html = template.replace("__DATA_B64__", b64).replace("__KOM_B64__", kom_b64)
+    html = html.replace("__KOPDES_B64__", kopdes_b64).replace("__KOPDES_TOTAL__", str(len(kopdes["kopdes"])))
     open(os.path.join(OUT_DIR, "index.html"), "w", encoding="utf-8").write(html)
-    print(f"trains {len(trains)} routes {len(routes)} stations {len(stations)} index {len(html)/1e6:.2f} MB")
+    by_src = kopdes["meta"].get("by_sumber_koordinat", {})
+    print(f"trains {len(trains)} routes {len(routes)} stations {len(stations)} kopdes {len(kopdes['kopdes'])} (portal {by_src.get('portal', 0)}, titik_gerai {by_src.get('titik_gerai', 0)}) index {len(html)/1e6:.2f} MB")
 
 if __name__ == "__main__":
     main()

@@ -153,6 +153,7 @@ footer{flex:none;font-size:11px;padding:6px 12px;border-top:3px solid var(--ink)
         Kapal: <a href="https://www.marinetraffic.com" target="_blank" rel="noopener">MarineTraffic</a>, <a href="https://openwaters.io" target="_blank" rel="noopener">Open Waters AIS</a>, <a href="https://jadwalkapal.id" target="_blank" rel="noopener">jadwalkapal.id</a> (PELNI), <a href="https://dataweb.bmkg.go.id" target="_blank" rel="noopener">BMKG</a><br>
         Pesawat: <a href="https://www.flightradar24.com" target="_blank" rel="noopener">Flightradar24</a>, <a href="https://opensky-network.org" target="_blank" rel="noopener">OpenSky Network</a>, <a href="https://www.adsb.fi" target="_blank" rel="noopener">adsb.fi</a>, <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a><br>
         Komoditas: <a href="https://geoportal.pertanian.go.id" target="_blank" rel="noopener">Kementan</a>, <a href="https://kspservices.big.go.id/satupeta" target="_blank" rel="noopener">BIG Satu Peta</a>, <a href="https://data.humdata.org" target="_blank" rel="noopener">WFP via HDX</a><br>
+        Koperasi Desa Merah Putih: <a href="https://danylaksono.is-a.dev/kopdes-report/data/web/kopdes_points.parquet" target="_blank" rel="noopener">SIMKOPDES snapshot 13 Agu 2026 via mirror danylaksono (CC-BY-4.0)</a> — 83.308 titik; titik = posisi desa, bukan lokasi gerai (1.039 titik gerai asli)<br>
         Bandara: <a href="https://ourairports.com" target="_blank" rel="noopener">OurAirports</a>
       </div>
     </div>
@@ -165,11 +166,13 @@ footer{flex:none;font-size:11px;padding:6px 12px;border-top:3px solid var(--ink)
   <div class="mapbtns"><button id="btnRefresh">↻ Refresh</button></div>
   <div id="detail" class="panel"></div>
 </main>
-<footer>NUSANTARA v1.2 — SEPOOR + SEGARA + ANGKASA + KOMODITAS dalam satu peta · pemakaian pribadi</footer>
+<footer>NUSANTARA v1.3 — SEPOOR + SEGARA + ANGKASA + KOMODITAS dalam satu peta · pemakaian pribadi</footer>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 const DATA_B64="__DATA_B64__";
 const KOM_B64="__KOM_B64__";
+const KOPDES_B64="__KOPDES_B64__";
+const KOPDES_TOTAL=__KOPDES_TOTAL__;
 // Kalau halaman disajikan lewat http(s) pakai jalur relatif (same-origin).
 // Kalau dibuka langsung sebagai file (file://), pakai URL publik supaya
 // data kapal/pesawat tetap bisa diambil — backend mengizinkan CORS.
@@ -199,6 +202,17 @@ function kv(k,v){return `<div class="kv"><span>${k}</span><b>${v}</b></div>`;}
 const TYPE_META={krl:{label:"KRL / LRT",color:"#4D96FF"},intercity:{label:"Antarkota",color:"#FF6B6B"},local:{label:"Lokal",color:"#2FBF71"},freight:{label:"Barang",color:"#FF9F45"},whoosh:{label:"Whoosh",color:"#B983FF"},kirim_rangkaian:{label:"Kirim Rangkaian",color:"#9AA0A6"},istimewa:{label:"Istimewa",color:"#FF8FAB"},unknown:{label:"Lainnya",color:"#141414"}};
 const typeColor=t=>(TYPE_META[t]||TYPE_META.unknown).color;
 let TRAINS=[],ROUTES={},STATIONS=[],KOM={pasar:[],mineral:[],pelabuhan:[],labels:{}};
+/* ---------- data Kopdes (83.308 titik; decode lazy, hanya saat dipakai) ---------- */
+let KOPDES={meta:{},kopdes:[]};
+let kopdesDecoded=false,kopdesPromise=null;
+let kopdesShown=0,kopdesInView=0;
+const KOPDES_MIN_ZOOM=7,KOPDES_CAP=2000;
+const KOPDES_HONEST="Titik ini menunjukkan posisi desa dari data SIMKOPDES (snapshot 13 Agustus 2026), bukan lokasi gerai. Hanya 1.039 titik yang merupakan lokasi gerai asli (Jawa Barat 582, Jawa Timur 257, Jawa Tengah 186, DI Yogyakarta 14).";
+async function ensureKopdes(){
+  if(kopdesDecoded)return;
+  if(!kopdesPromise)kopdesPromise=decodeB64(KOPDES_B64).then(d=>{KOPDES=d;kopdesDecoded=true;});
+  return kopdesPromise;
+}
 let trainMarkers=new Map(),liveGPS=new Map(),trainLayer=L.layerGroup().addTo(map);
 let simMode="now",simMs=nowWIBms(),selTrain=-1,trainActive=[];
 async function loadTrainData(){
@@ -473,11 +487,53 @@ const POLY_LAYERS=[
   info:p=>({t:`Sawah — ${p.wadmkk||"—"}`,s:p.wadmpr||"",rows:[["Luas",p.luas_polyg!=null?Number(p.luas_polyg).toFixed(2):"—"]]})},
 ];
 const polyState={};for(const c of POLY_LAYERS)polyState[c.key]={on:false,group:L.layerGroup(),abort:null};
-const POINT_META={pasar:{label:"Pasar & Harga",color:"#FF6B6B"},mineral:{label:"Mineral Logam",color:"#B983FF"},pelabuhan:{label:"Pelabuhan Perikanan",color:"#FF8FAB"}};
-const pointState={pasar:{on:false,group:L.layerGroup(),built:false},mineral:{on:false,group:L.layerGroup(),built:false},pelabuhan:{on:false,group:L.layerGroup(),built:false}};
+const POINT_META={pasar:{label:"Pasar & Harga",color:"#FF6B6B"},mineral:{label:"Mineral Logam",color:"#B983FF"},pelabuhan:{label:"Pelabuhan Perikanan",color:"#FF8FAB"},kopdes:{label:"Koperasi Desa Merah Putih",color:"#4361EE"}};
+const pointState={pasar:{on:false,group:L.layerGroup(),built:false},mineral:{on:false,group:L.layerGroup(),built:false},pelabuhan:{on:false,group:L.layerGroup(),built:false},kopdes:{on:false,group:L.layerGroup(),built:false}};
 function fmtRp(n){return"Rp"+Number(n).toLocaleString("id-ID");}
+function kopdesRadius(){const z=map.getZoom();return z<=7?3:(z<=9?4:5);}
+function kopdesDetailHtml(p){
+  const isGerai=p[7]==="titik_gerai";
+  return `<h2>🏠 ${p[2]}</h2>
+  <div style="margin:4px 0"><span class="badge" style="background:${isGerai?"#2FBF71":"#4361EE"};color:#fff">${isGerai?"📍 Titik gerai asli":"📌 Posisi desa (SIMKOPDES)"}</span></div>
+  ${kv("Wilayah",`${p[3]}, ${p[4]} — ${p[5]}, ${p[6]}`)}
+  ${p[11]?kv("Status lahan",p[11]):""}${p[8]?kv("Status operasional",p[8]):""}
+  ${p[9]>0?kv("Omzet",fmtRp(p[9])):""}${p[10]>0?kv("Jumlah transaksi",Number(p[10]).toLocaleString("id-ID")):""}
+  ${p[12]===1?`<div style="margin-top:6px;font-size:13px;font-weight:700">⚠️ Koordinat dari sumber kemungkinan tidak akurat untuk desa ini.</div>`:""}
+  <div style="margin-top:8px;font-size:12px;line-height:1.5;background:#FFF3D6;border:2px solid #111;padding:8px">${KOPDES_HONEST}</div>
+  ${kv("Sumber",'SIMKOPDES snapshot 13 Agu 2026 via <a href="https://danylaksono.is-a.dev/kopdes-report/data/web/kopdes_points.parquet" target="_blank" rel="noopener">mirror danylaksono (CC-BY-4.0)</a>')}`;
+}
+function refreshKopdesLayer(){
+  const st=pointState.kopdes;if(!st.on||!kopdesDecoded)return;
+  st.group.clearLayers();
+  const z=map.getZoom();
+  if(z<KOPDES_MIN_ZOOM){
+    kopdesShown=0;kopdesInView=0;
+    const zh=$("zoomHint");
+    if(zh.style.display!=="block"){
+      zh.style.display="block";
+      zh.textContent="Koperasi Desa Merah Putih belum tampil — ketuk untuk perbesar";
+      zh.onclick=()=>map.flyTo(map.getCenter(),KOPDES_MIN_ZOOM);
+    }
+    return;
+  }
+  const b=map.getBounds().pad(0.1),c=map.getCenter(),inView=[];
+  for(const p of KOPDES.kopdes){if(p[0]>=b.getSouth()&&p[0]<=b.getNorth()&&p[1]>=b.getWest()&&p[1]<=b.getEast())inView.push(p);}
+  inView.sort((a,b2)=>{const da=(a[0]-c.lat)**2+(a[1]-c.lng)**2,db=(b2[0]-c.lat)**2+(b2[1]-c.lng)**2;return da-db;});
+  kopdesInView=inView.length;const show=inView.slice(0,KOPDES_CAP);kopdesShown=show.length;
+  for(const p of show){
+    const isGerai=p[7]==="titik_gerai";
+    L.circleMarker([p[0],p[1]],{renderer:dotRenderer,radius:kopdesRadius(),color:"#141414",weight:1,fillColor:isGerai?"#2FBF71":"#4361EE",fillOpacity:1})
+     .on("click",()=>{detailKind="kopdes";openDetail(kopdesDetailHtml(p));}).addTo(st.group);
+  }
+}
 function buildPointLayer(key){
-  const st=pointState[key];if(st.built)return;st.built=true;
+  const st=pointState[key];
+  if(key==="kopdes"){
+    if(!st.built){st.built=true;ensureKopdes().then(()=>refreshKopdesLayer()).catch(()=>{st.built=false;});}
+    else refreshKopdesLayer();
+    return;
+  }
+  if(st.built)return;st.built=true;
   if(key==="pasar")for(const p of KOM.pasar){
     const rows=Object.entries(p[5]||{}).map(([k,v])=>kv(KOM.labels[k]||k,`${fmtRp(v[0])}/kg (${v[1]})`)).join("");
     L.circleMarker([p[1],p[2]],{renderer:dotRenderer,radius:6,color:"#141414",weight:2,fillColor:POINT_META.pasar.color,fillOpacity:1})
@@ -523,7 +579,7 @@ async function refreshPoly(){
 function renderKomBtns(){
   $("polyBtns").innerHTML=POLY_LAYERS.map(c=>`<button class="fbtn ${polyState[c.key].on?'on':''}" data-poly="${c.key}" aria-pressed="${polyState[c.key].on}"><span class="dot" style="background:${c.color}"></span>${c.label} <span class="n">${c.total}</span></button>`).join("");
   document.querySelectorAll("[data-poly]").forEach(b=>b.onclick=()=>{const st=polyState[b.dataset.poly];st.on=!st.on;if(st.on)st.group.addTo(map);else map.removeLayer(st.group);renderKomBtns();refreshPoly();});
-  $("pointBtns").innerHTML=Object.entries(POINT_META).map(([k,m])=>`<button class="fbtn ${pointState[k].on?'on':''}" data-pt="${k}" aria-pressed="${pointState[k].on}"><span class="dot" style="background:${m.color}"></span>${m.label} <span class="n">${(KOM[k]||[]).length.toLocaleString("id-ID")}</span></button>`).join("");
+  $("pointBtns").innerHTML=Object.entries(POINT_META).map(([k,m])=>{const n=k==="kopdes"?(kopdesDecoded?KOPDES.kopdes.length:KOPDES_TOTAL):(KOM[k]||[]).length;return `<button class="fbtn ${pointState[k].on?'on':''}" data-pt="${k}" aria-pressed="${pointState[k].on}"><span class="dot" style="background:${m.color}"></span>${m.label} <span class="n">${n.toLocaleString("id-ID")}</span></button>`;}).join("");
   document.querySelectorAll("[data-pt]").forEach(b=>b.onclick=()=>{const st=pointState[b.dataset.pt];st.on=!st.on;if(st.on){buildPointLayer(b.dataset.pt);st.group.addTo(map);}else map.removeLayer(st.group);renderKomBtns();});
   renderLegend();
 }
@@ -576,9 +632,10 @@ function renderList(){
   const anyVisible=trainActive.length+ships.length+planes.length;
   $("emptyHint").style.display=(LAYERS.train||LAYERS.ship||LAYERS.plane)&&anyVisible===0?"block":"none";
 }
-function doSearch(){
+async function doSearch(){
   const q=$("q").value.trim().toUpperCase();
   if(!q){$("searchRes").innerHTML="";return;}
+  if(!kopdesDecoded){try{await ensureKopdes();}catch(e){}}
   const res=[];
   TRAINS.forEach((tr,i)=>{if((tr.cd+" "+tr.name+" "+(tr.rel||"")).toUpperCase().includes(q))res.push({k:"train",ref:i,t:`🚂 ${tr.name}`,s:`${tr.cd} · ${tr.rel||""}`});});
   ships.forEach(s=>{if(((s.name||"")+" "+(s.mmsi||"")).toUpperCase().includes(q))res.push({k:"ship",ref:s.mmsi||s.name+"|"+s.lat.toFixed(3),t:`🚢 ${s.name||"Tanpa Nama"}`,s:shipLabel(s.type)});});
@@ -587,6 +644,7 @@ function doSearch(){
   PORTS.forEach(p=>{if((p.name||"").toUpperCase().includes(q))res.push({k:"port",ref:p,t:`⚓ ${p.name}`,s:"Pelabuhan BMKG"});});
   AIRPORTS.forEach(a=>{if(((a.iata||"")+" "+a.icao+" "+a.name+" "+a.city).toUpperCase().includes(q))res.push({k:"airport",ref:a,t:`🛫 ${a.iata||a.icao} — ${a.name}`,s:a.city});});
   KOM.pasar.forEach(p=>{if((p[0]+" "+p[3]+" "+p[4]).toUpperCase().includes(q))res.push({k:"pasar",ref:p,t:`🧺 ${p[0]}`,s:`Pasar · ${p[4]}, ${p[3]}`});});
+  if(kopdesDecoded)KOPDES.kopdes.forEach(p=>{if((p[2]+" "+p[3]+" "+p[4]+" "+p[5]).toUpperCase().includes(q))res.push({k:"kopdes",ref:p,t:`🏠 ${p[2]}`,s:`Kopdes · ${p[3]}, ${p[4]}`});});
   $("searchRes").innerHTML=res.slice(0,30).map((r,i)=>`<div class="item" data-sr="${i}"><b>${r.t}</b><small>${r.s||""}</small></div>`).join("")||"<small>Tidak ditemukan.</small>";
   document.querySelectorAll("[data-sr]").forEach(el=>el.onclick=()=>{
     const r=res[+el.dataset.sr];
@@ -597,6 +655,7 @@ function doSearch(){
     else if(r.k==="port"){map.flyTo([r.ref.lat,r.ref.lon],10);detailKind="port";openDetail(`<h2>⚓ ${r.ref.name}</h2>${kv("Sumber","BMKG")}`);}
     else if(r.k==="airport"){map.flyTo([r.ref.lat,r.ref.lon],10);detailKind="airport";openDetail(`<h2>🛫 ${r.ref.iata||r.ref.icao}</h2>${kv("Nama",r.ref.name)}${kv("Kota",r.ref.city||"—")}`);}
     else if(r.k==="pasar"){const p=r.ref;map.flyTo([p[1],p[2]],11);const rows=Object.entries(p[5]||{}).map(([k,v])=>kv(KOM.labels[k]||k,`${fmtRp(v[0])}/kg (${v[1]})`)).join("");detailKind="pasar";openDetail(`<h2>🧺 ${p[0]}</h2>${kv("Wilayah",`${p[4]}, ${p[3]}`)}${rows||kv("Harga","belum tersedia")}${kv("Sumber","WFP via HDX")}`);}
+    else if(r.k==="kopdes"){const p=r.ref;map.flyTo([p[0],p[1]],11);detailKind="kopdes";openDetail(kopdesDetailHtml(p));}
     if(window.innerWidth<=900)closeSide();
   });
 }
@@ -649,7 +708,7 @@ function closeSide(){$("side").classList.remove("open");$("backdrop").classList.
 $("menuBtn").onclick=openSide;$("closeSide").onclick=closeSide;$("backdrop").onclick=closeSide;
 $("komAllOn").onclick=()=>{for(const c of POLY_LAYERS){polyState[c.key].on=true;polyState[c.key].group.addTo(map);}for(const k in pointState){pointState[k].on=true;buildPointLayer(k);pointState[k].group.addTo(map);}renderKomBtns();refreshPoly();};
 $("komAllOff").onclick=()=>{for(const c of POLY_LAYERS){polyState[c.key].on=false;map.removeLayer(polyState[c.key].group);}for(const k in pointState){pointState[k].on=false;map.removeLayer(pointState[k].group);}renderKomBtns();refreshPoly();};
-map.on("zoomend",()=>{$("zoomChip").textContent="Zoom "+map.getZoom();refreshPoly();});
+map.on("zoomend",()=>{$("zoomChip").textContent="Zoom "+map.getZoom();refreshPoly();refreshKopdesLayer();});
 /* geser ke bawah untuk menutup panel detail (mobile) */
 (function(){
   const d=$("detail");let startY=null;
@@ -661,7 +720,7 @@ document.addEventListener("keydown",e=>{if(e.key==="Escape"){closeDetail();close
 window.addEventListener("resize",()=>map.invalidateSize());
 if(!sessionStorage.getItem("nusantara-hint")){$("hintBar").style.display="block";setTimeout(()=>{$("hintBar").style.display="none";},9000);}
 $("hintOk").onclick=()=>{$("hintBar").style.display="none";sessionStorage.setItem("nusantara-hint","1");};
-let moveDeb;map.on("moveend",()=>{clearTimeout(moveDeb);moveDeb=setTimeout(()=>{loadShips();loadPlanes();refreshPoly();renderList();},700);});
+let moveDeb;map.on("moveend",()=>{clearTimeout(moveDeb);moveDeb=setTimeout(()=>{loadShips();loadPlanes();refreshPoly();refreshKopdesLayer();renderList();},700);});
 (async()=>{
   await loadTrainData();
   renderKomBtns();

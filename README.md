@@ -23,9 +23,13 @@ sebagai aplikasi sendiri.
   perikanan, dan lahan sawah dari layanan geospasial resmi, plus titik pasar &
   harga, mineral, dan pelabuhan perikanan.
   ([KOMODITAS](https://komoditas.i-o.my.id) · [repo](https://github.com/io-ninja/komiditas))
+- **🏠 Koperasi Desa Merah Putih** — 83.308 kopdes se-Indonesia (38 provinsi).
+  Titik = posisi desa dari SIMKOPDES (snapshot 13 Agu 2026), bukan lokasi gerai
+  — hanya 1.039 titik gerai asli. Layer default mati, min zoom 7, maks 2.000
+  marker per area peta; masuk pencarian juga.
 - **📍 Tempat** — 995 stasiun, 676 pelabuhan BMKG, 82 bandara.
 - **🔍 Satu pencarian** untuk kereta, kapal, pesawat, stasiun, pelabuhan, bandara,
-  dan pasar.
+  pasar, dan kopdes.
 
 Setiap layer bisa dinyalakan/dimatikan sendiri; layer yang mati tidak mengambil data.
 Default: kereta + pesawat menyala.
@@ -70,6 +74,16 @@ Detail lengkap (endpoint, parameter, cache, aturan dedupe) ada di
 - **Titik Mineral (BIG)** — `kspservices.big.go.id/satupeta/rest/services/PUBLIK/SUMBER_DAYA_ALAM_DAN_LINGKUNGAN/MapServer/24`.
 - **Titik Pelabuhan Perikanan (BIG)** — `kspservices.big.go.id/satupeta/rest/services/PUBLIK/SARANA_PRASARANA/MapServer/0`.
 
+### Koperasi Desa Merah Putih — SIMKOPDES (di-embed, 83.308 titik)
+- **Sumber:** snapshot SIMKOPDES 13 Agu 2026 via mirror
+  [danylaksono kopdes-report](https://danylaksono.is-a.dev/kopdes-report/data/web/kopdes_points.parquet)
+  (CC-BY-4.0), diperkaya titik gerai asli (dashboard/geoportal kabupaten) +
+  data operasional RMS simkopdes.com.
+- **Label jujur:** titik = posisi desa, bukan lokasi gerai; hanya 1.039 titik
+  gerai asli (Jabar 582, Jatim 257, Jateng 186, DIY 14). 427 titik ditandai
+  `koordinat_meragukan` (koordinat portal >25 km dari centroid desanya).
+- **Render:** layer default mati, min zoom 7, filter viewport + cap 2.000 marker.
+
 ### GeoJSON mentah (di luar peta)
 Delapan file GeoJSON hasil riset komoditas (201 MB):
 [komoditas-geojson.zip](https://drive.google.com/file/d/1urJpM7v7Vxkvr82j0f9V9BZXTpUFdZJV/view?usp=drivesdk)
@@ -78,7 +92,7 @@ hasil riset komoditas.
 
 ## Build & jalan
 ```bash
-python3 build.py   # template.html + dataset ter-embed -> index.html (~1.15 MB)
+python3 build.py   # template.html + dataset ter-embed -> index.html (~4,0 MB)
 ```
 Dataset dibaca dari folder data lokal SEPOOR/KOMODITAS (tidak ada di repo). `index.html`
 hasil build ikut di-commit supaya halaman bisa disajikan apa adanya — **halaman yang
@@ -148,6 +162,7 @@ Python yang sudah ada); lalu daftarkan toggle, marker, legenda, dan sumbernya.
 - **v1.0** (2026-12-05) — gabungan empat aplikasi; verifikasi desktop + mobile.
 - **v1.1** (2026-12-05) — polish responsive/intuitif (header ringkas, legenda kontekstual, pasar masuk pencarian).
 - **v1.2** (2026-12-07) — perbaikan legenda: legenda pindah ke panel "KETERANGAN WARNA" di sidebar (muncul juga di drawer HP), hanya menampilkan layer yang menyala; chip zoom disembunyikan saat panel detail/drawer terbuka.
+- **v1.3** (2026-12-08) — layer Koperasi Desa Merah Putih: 83.308 kopdes se-Indonesia (SIMKOPDES snapshot 13 Agu 2026, 1.039 titik gerai asli, label kejujuran di panel detail); min zoom 7 + cap 2.000 marker per viewport; masuk pencarian; footer + README diperbarui.
 - **Backend mandiri + jalan lokal (2026-12-07, frontend tetap v1.2):** NUSANTARA lepas dari proxy SEGARA (:8092) dan ANGKASA (:8093) — backend sendiri `proxy/proxy.py` di :8094 (juga menyajikan `index.html`), alternatif Node `server.js`, plus mode buka-langsung `index.html` (file://) lewat `API_BASE` + CORS. Detail: [ARCHITECTURE.md §7–§9](ARCHITECTURE.md).
 
 Pemakaian pribadi, non-komersial. Sebagian feed tidak resmi dan bisa berubah atau
