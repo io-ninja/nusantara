@@ -62,6 +62,19 @@ Detail lengkap (endpoint, parameter, cache, aturan dedupe) ada di
 - **adsb.lol** — `api.adsb.lol/v2/lat/{lat}/lon/{lon}/dist/250`.
 - **Bandara OurAirports** — `davidmegginson.github.io/ourairports-data/airports.csv`.
 
+### Bus — MitraDarat FMS GPS (backend, layer peta menyusul)
+- **Sumber:** API internal/partner MitraDarat FMS (Ditjen Hubdat/Kemenhub),
+  `mitradarat-fms.dephub.go.id/api/data-integration-service/gps/v1/` — tidak
+  ada dokumentasi publik; IP VPS sudah di-whitelist. Auth getToken (JWT,
+  berlaku 2 jam 24 menit), kredensial hanya dari env di VPS.
+- **Endpoint proxy:** `/api/bus/services` (BRT 17, Teman Bus 7, KSPN 15,
+  Perintis 32 layanan), `/api/bus/koridor`, `/api/bus/live`, `/api/bus/akap`
+  (1.484 bus live saat dites 2026-12-08), plus status bus di `/health`.
+- **Bug upstream yang diperbaiki proxy:** di BRT & Teman Bus, field
+  latitude/longitude tertukar — proxy menukar kembali berdasarkan rentang
+  Indonesia (lat [-11, 6], lon [95, 141]); AKAP sudah benar. Detail:
+  [ARCHITECTURE.md §10](ARCHITECTURE.md).
+
 ### Komoditas — ArcGIS REST (query langsung dari browser, tanpa API key)
 - **Sawit (Kementan)** — `geoportal.pertanian.go.id/arcgis/rest/services/Hosted/IGT_Sawit_2023/FeatureServer/0/query`
   (hanya edisi 2023 yang diterbitkan; tidak ada 2024–2026).
@@ -165,6 +178,8 @@ Python yang sudah ada); lalu daftarkan toggle, marker, legenda, dan sumbernya.
 - **v1.3** (2026-12-08) — layer Koperasi Desa Merah Putih: 83.308 kopdes se-Indonesia (SIMKOPDES snapshot 13 Agu 2026, 1.039 titik gerai asli, label kejujuran di panel detail); min zoom 7 + cap 2.000 marker per viewport; masuk pencarian; footer + README diperbarui.
 - **v1.3.1** (2026-12-08) — panel detail Kopdes disamakan dengan gaya KOMODITAS v1.7: chip Layer + Total nasional, kotak kejujuran di atas baris, Jenis titik jadi baris (bukan badge), footer sumber + tautan Data titik (Parquet).
 - **v1.3.2** (2026-12-08) — perbaiki klik hasil pencarian terpadu yang mati: `renderList()` dulu mengikat `onclick` ke semua `.item` di halaman (termasuk hasil pencarian di `#searchRes`), menimpa handler pencarian — sekarang dibatasi ke `#list` saja.
+- **v1.4.0** (2026-12-08) — layer Bus (MitraDarat FMS): 5 layanan (BRT Nusantara, Teman Bus, KSPN, Perintis, AKAP), pilih layanan + koridor, polling live per viewport (30 detik), cap 2.000 marker, warna beda per layanan, detail plat/kecepatan/arah/update terakhir + sumber MitraDarat FMS; pencarian plat bus masuk pencarian terpadu (AKAP via `?q=`); "tidak ada bus live" ditampilkan sebagai pesan ramah, bukan error. Koordinat sudah dikoreksi backend (lat/lon BRT & Teman Bus tertukar di API mentah).
+- **Backend bus (2026-12-08, frontend tidak berubah):** endpoint bus MitraDarat FMS di `proxy/proxy.py` — `/api/bus/services`, `/api/bus/koridor`, `/api/bus/live`, `/api/bus/akap` + status bus di `/health`; koreksi lat/lon tertukar (BRT & Teman Bus) di backend; layer peta bus menyusul.
 - **Backend mandiri + jalan lokal (2026-12-07, frontend tetap v1.2):** NUSANTARA lepas dari proxy SEGARA (:8092) dan ANGKASA (:8093) — backend sendiri `proxy/proxy.py` di :8094 (juga menyajikan `index.html`), alternatif Node `server.js`, plus mode buka-langsung `index.html` (file://) lewat `API_BASE` + CORS. Detail: [ARCHITECTURE.md §7–§9](ARCHITECTURE.md).
 
 Pemakaian pribadi, non-komersial. Sebagian feed tidak resmi dan bisa berubah atau
