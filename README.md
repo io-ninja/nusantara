@@ -210,6 +210,21 @@ Python yang sudah ada); lalu daftarkan toggle, marker, legenda, dan sumbernya.
 - **v1.3** (2026-12-08) — layer Koperasi Desa Merah Putih: 83.308 kopdes se-Indonesia (SIMKOPDES snapshot 13 Agu 2026, 1.039 titik gerai asli, label kejujuran di panel detail); min zoom 7 + cap 2.000 marker per viewport; masuk pencarian; footer + README diperbarui.
 - **v1.3.1** (2026-12-08) — panel detail Kopdes disamakan dengan gaya KOMODITAS v1.7: chip Layer + Total nasional, kotak kejujuran di atas baris, Jenis titik jadi baris (bukan badge), footer sumber + tautan Data titik (Parquet).
 - **v1.3.2** (2026-12-08) — perbaiki klik hasil pencarian terpadu yang mati: `renderList()` dulu mengikat `onclick` ke semua `.item` di halaman (termasuk hasil pencarian di `#searchRes`), menimpa handler pencarian — sekarang dibatasi ke `#list` saja.
+- **v1.6.3** (2026-12-08) — perbaiki data non-AKAP yang "aneh": (1) jalur
+  koridor KSPN/Perintis bisa salah pulau (Perintis Sinabang–Sibigo
+  tergambar di Kalimantan) karena kota layanan kosong di FMS sehingga
+  jangkar geocode tidak ada dan kata generik "bus" lolos sebagai kata
+  pembeda — kota kini diturunkan dari kode (`BNA-Banda Aceh`), kata
+  generik diperluas, kandidat wajib mengandung kata pembeda sebagai kata
+  utuh, kandidat >600 km dari kota layanan ditolak, origin/toward berupa
+  string koordinat dipakai langsung, koridor loop (asal=tujuan) tidak
+  lagi mengambil leg koridor lain, leg MOTIS wajib cocok nama rutenya
+  dengan kode koridor + menjangkau kedua ujung, dan garis divalidasi
+  terhadap posisi bus live sebelum ditampilkan (cache jalur v2);
+  (2) Metro Jabar Trans (`layanan_code` null di FMS) ditandai
+  `available:false` dan tampil nonaktif di picker, bukan hilang;
+  (3) bus live kini membawa `rute` dan id unik per layanan/koridor;
+  label koridor di picker menyertakan kode koridor.
 - **v1.6.2** (2026-12-08) — perbaiki klik halte bus yang mati: halte dulu
   `circleMarker` di canvas renderer default, yang tertutup canvas
   `dotRenderer` (titik pesawat/kopdes) di atasnya — hanya canvas paling

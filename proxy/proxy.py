@@ -554,7 +554,8 @@ def fms_norm_bus(raw, service, layanan=None, koridor=None, rute=None):
         try: return float(v)
         except (TypeError, ValueError): return None
     return {
-        "id": f"fms:{service}:{bus or plate}",
+        "id": ":".join(x for x in ["fms", service, layanan or "", koridor or "",
+                                   bus or plate or ""] if x),
         "label": label, "bus": bus or None, "plate": plate,
         "service": service, "layanan": layanan, "koridor": koridor, "rute": rute,
         "lat": lat, "lon": lon,
@@ -572,14 +573,30 @@ def fms_services():
             for item in (data or []):
                 if not isinstance(item, dict):
                     continue
-                code = item.get(cfg["code_field"])
+                code = item.get(cfg["code_field"]) or None
+                # KSPN/Perintis: city kosong di FMS, tapi kode berbentuk
+                # "MDN-Medan" / "BNA-Banda Aceh" — sufiksnya kota layanan.
+                # Tanpa kota ini jangkar geocode jalur koridor kosong dan
+                # terminal bisa salah cocok ke pulau lain (kasus Perintis
+                # Sinabang-Sibigo -> Kalimantan, 2026-12-08).
+                city = item.get("city")
+                if not city and code and "-" in str(code):
+                    city = str(code).split("-", 1)[1].replace("-", " ").strip() or None
+                try:
+                    koridor_count = int(item.get("jml_koridor") or item.get("jml_trayek"))
+                except (TypeError, ValueError):
+                    koridor_count = None
                 layanan.append({
                     "code": code,
                     "name": item.get("nama_layanan") or item.get("bptd_name") or code,
-                    "city": item.get("city"),
+                    "city": city,
                     "bptd": item.get("bptd_name"),
-                    "koridor_count": item.get("jml_koridor") or item.get("jml_trayek"),
+                    "koridor_count": koridor_count,
                     "timezone": item.get("timezone"),
+                    # Metro Jabar Trans (TBS): layanan_code null di FMS dan
+                    # koridorTBS menolak semua tebakan kode — tandai tidak
+                    # tersedia, jangan tampilkan seolah bisa dipilih.
+                    "available": bool(code),
                 })
             out.append({"service": key, "label": cfg["label"],
                         "count": len(layanan), "layanan": layanan})
@@ -615,9 +632,16 @@ def fms_live(service, code, koridor):
     cfg = FMS_SERVICES[service]
     def go():
         data = fms_get(cfg["live"], {cfg["code_param"]: code, "koridor": koridor})
+        rute = None
+        try:
+            item_kor = next((k for k in fms_koridor(service, code)
+                             if str(k.get("koridor")) == str(koridor)), None)
+            rute = item_kor.get("rute") if item_kor else None
+        except Exception:
+            rute = None
         buses, skipped = [], 0
         for item in (data or []):
-            b = fms_norm_bus(item, service, layanan=code, koridor=koridor)
+            b = fms_norm_bus(item, service, layanan=code, koridor=koridor, rute=rute)
             if b:
                 buses.append(b)
             else:
@@ -721,7 +745,12 @@ def _dist_to_polyline_m(p, poly):
         return _seg_dist_m(p, poly[0], poly[0])
     return min(_seg_dist_m(p, poly[i], poly[i + 1]) for i in range(len(poly) - 1))
 
-_GENERIC_TERMINAL_WORDS = {"terminal", "halte", "stasiun", "shelter", "pool", "tipe"}
+_GENERIC_TERMINAL_WORDS = {"terminal", "halte", "stasiun", "shelter", "pool",
+                           "tipe", "bus", "kota", "kabupaten", "kab", "provinsi",
+                           "prov", "angkutan", "umum", "jalan", "jl", "raya",
+                           "kelas", "transferpoint", "transit", "puskesmas",
+                           "bandara", "pelabuhan", "tugu", "simpang", "masjid",
+                           "kantor", "gedung", "spbu", "empat"}
 
 def _distinctive_tokens(name):
     """Kata pembeda dari nama terminal: buang kata generik ('terminal',
@@ -757,10 +786,20 @@ def _pick_terminal(name, city, other=None):
     dengan kota layanan dan dengan ujung satunya didahulukan."""
     if not name:
         return None
+    # Sebagian origin/toward Perintis berupa string koordinat mentah
+    # ("3.1959,97.3430") — pakai langsung, jangan di-geocode sebagai nama.
+    m = re.match(r"^\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)\s*$", str(name))
+    if m:
+        lat, lon = float(m.group(1)), float(m.group(2))
+        if ID_LAT[0] <= lat <= ID_LAT[1] and ID_LON[0] <= lon <= ID_LON[1]:
+            return {"name": str(name), "lat": lat, "lon": lon,
+                    "type": "COORD", "stopId": None, "modes": []}
     city_clean = ""
     if city:
         city_clean = city.replace("KAB.", "").replace("KOTA", "").replace("Kab.", "").strip(" .")
     tokens = _distinctive_tokens(name)
+    if not tokens:  # nama hanya kata generik, mis. "Pelabuhan"
+        tokens = re.findall(r"[a-z0-9]+", str(name).lower())
     distinct = " ".join(tokens)
     queries = []
     for q in (f"{distinct} {city_clean}".strip(), f"{name} {city_clean}".strip(),
@@ -784,9 +823,15 @@ def _pick_terminal(name, city, other=None):
             s += 3
         if "BUS" in c["modes"]:
             s += 2
-        nm = (c["name"] or "").lower()
+        cand_tokens = set(re.findall(r"[a-z0-9]+", (c["name"] or "").lower()))
         if tokens:
-            hits = sum(1 for t in tokens if t in nm)
+            # Kata pembeda harus cocok sebagai kata utuh, bukan substring
+            # dan bukan kata generik ("bus" sudah dibuang dari tokens):
+            # "Terminal Bus Sinabang" hanya boleh cocok ke kandidat yang
+            # benar-benar mengandung "sinabang".
+            hits = sum(1 for t in tokens if t in cand_tokens)
+            if "".join(tokens) in cand_tokens:  # "Gunung Pati" -> "gunungpati"
+                hits = len(tokens)
             if hits == 0:
                 return -99  # tidak mengandung satu pun kata pembeda -> tolak
             s += 2 * hits
@@ -795,10 +840,14 @@ def _pick_terminal(name, city, other=None):
         if anchor:
             d = math.hypot((c["lat"] - anchor["lat"]) * 111,
                            (c["lon"] - anchor["lon"]) * 111)
-            if d <= 100:
-                s += 3
-            elif d > 200:
-                s -= 5
+            if d <= 50:
+                s += 4
+            elif d <= 150:
+                s += 2
+            elif d > 600:
+                return -99  # beda pulau dari kota layanan -> tolak
+            elif d > 300:
+                s -= 2  # koridor rural bisa jauh dari kota layanan (Sinabang ~340 km dari Banda Aceh)
         if other:
             d = math.hypot((c["lat"] - other["lat"]) * 111, (c["lon"] - other["lon"]) * 111)
             if 0.5 < d < 300:
@@ -807,9 +856,9 @@ def _pick_terminal(name, city, other=None):
                 s -= 5
         return s
     cands.sort(key=score, reverse=True)
-    return cands[0] if score(cands[0]) > 0 else None
+    return cands[0] if score(cands[0]) >= 0 else None
 
-def _motis_plan_bus(a, b):
+def _motis_plan_bus(a, b, koridor=None):
     """Rencanakan rute A->B lewat MOTIS; kembalikan (leg BUS, polyline, stops)
     dari itinerary pertama yang punya leg BUS, atau None."""
     try:
@@ -830,6 +879,19 @@ def _motis_plan_bus(a, b):
             except Exception:
                 poly = []
             if len(poly) < 2:
+                continue
+            # Leg harus benar-benar koridor ini, bukan leg BUS pertama
+            # yang kebetulan lewat (kasus TJI 2B -> leg 3A, 2026-12-08):
+            # nama rute GTFS harus cocok dengan kode koridor FMS, dan
+            # garisnya harus menjangkau kedua ujung koridor.
+            leg_route = leg.get("displayName") or leg.get("routeShortName") or ""
+            def _norm_route(x):
+                return re.sub(r"[^a-z0-9]", "", str(x or "").lower())
+            kr, lr = _norm_route(koridor), _norm_route(leg_route)
+            if kr and lr and kr not in lr and lr not in kr:
+                continue
+            if (_dist_to_polyline_m((a["lat"], a["lon"]), poly) > 3000
+                    or _dist_to_polyline_m((b["lat"], b["lon"]), poly) > 3000):
                 continue
             stops, seen = [], set()
             for st in [leg.get("from")] + list(leg.get("intermediateStops") or []) + [leg.get("to")]:
@@ -899,6 +961,24 @@ def _osrm_route(a, b):
     except Exception:
         return None
 
+def _route_matches_buses(poly, service, code, koridor):
+    """Garis hasil pencocokan terminal harus cocok dengan posisi bus live
+    koridor ini. Tanpa bus live / bus sedikit: tidak bisa divalidasi,
+    terima. >=3 bus dan <34% dalam 2,5 km dari garis: garis salah tempat."""
+    if not poly or len(poly) < 2:
+        return False
+    try:
+        buses = fms_live(service, code, koridor)["buses"]
+    except Exception:
+        return True
+    if len(buses) < 3:
+        return True
+    step = max(1, len(poly) // 800)
+    sample = poly[::step]
+    near = sum(1 for bus in buses
+               if _dist_to_polyline_m((bus["lat"], bus["lon"]), sample) <= 2500)
+    return near / len(buses) >= 0.34
+
 def fms_koridor_route(service, code, koridor):
     """Jalur + halte satu koridor (cache 24 jam). Prioritas: (a) MOTIS GTFS
     — geometri trayek resmi + halte dari leg BUS; (b) OSRM (rute jalan raya,
@@ -922,30 +1002,69 @@ def fms_koridor_route(service, code, koridor):
                         city = lay.get("city")
         except Exception:
             pass
-        a = _pick_terminal(item.get("origin"), city)
-        b = _pick_terminal(item.get("toward"), city, other=a) if a else None
-        if not a or not b:
-            return {**base, "polyline": [], "stops": [], "source": "none",
-                    "note": "Terminal koridor ini tidak ditemukan di peta."}
-        # (a) MOTIS GTFS
-        try:
-            res = _motis_plan_bus(a, b)
-        except Exception:
-            res = None
-        if res:
-            return {**base, "polyline": res["polyline"], "stops": res["stops"],
-                    "source": "motis-gtfs",
-                    "note": (f"Jalur trayek resmi ({res.get('agency') or ''} "
-                             f"{res.get('route') or ''}).".strip())}
-        # (b) OSRM + halte MOTIS di dekat garis
-        poly = _osrm_route(a, b)
-        if poly and len(poly) >= 2:
-            stops = _motis_stops_near(poly)
-            return {**base, "polyline": poly, "stops": stops, "source": "osrm",
-                    "note": "Jalur = rute jalan raya (perkiraan), bukan trayek resmi."}
+        # Pasangan ujung yang dicoba: (origin, toward) dari FMS, lalu
+        # ujung teks rute — origin/toward kadang hanya nama kota
+        # (TJTM JTM4: Gresik->Lamongan, padahal rutenya Terminal Bunder
+        # - Pelabuhan Paciran) atau tidak konsisten dengan rute.
+        pairs = [(item.get("origin"), item.get("toward"))]
+        rute = item.get("rute") or ""
+        parts = [x.strip() for x in re.split(r"\s+-\s+", rute) if x.strip()]
+        if len(parts) >= 2:
+            pair = (parts[0], parts[-1])
+            if pair not in pairs:
+                pairs.append(pair)
+        last_note = "Jalur koridor ini belum tersedia."
+        for a_name, b_name in pairs:
+            a = _pick_terminal(a_name, city)
+            b = _pick_terminal(b_name, city, other=a) if a else None
+            if not a or not b:
+                last_note = "Terminal koridor ini tidak ditemukan di peta."
+                continue
+            # Ujung koridor harus masuk akal terhadap bus live-nya:
+            # "Asrama Haji" Palembang pernah cocok ke Asrama Haji
+            # Jakarta, "Taman Lansia" Solo ke Jawa Timur — garisnya
+            # melewati bus di awal sehingga validasi garis saja lolos.
+            try:
+                live_buses = fms_live(service, code, koridor)["buses"]
+            except Exception:
+                live_buses = []
+            if len(live_buses) >= 3:
+                def _nearest_km(pt):
+                    return min(math.hypot((pt["lat"] - bus["lat"]) * 111,
+                                          (pt["lon"] - bus["lon"]) * 111)
+                               for bus in live_buses)
+                if _nearest_km(a) > 60 or _nearest_km(b) > 60:
+                    last_note = ("Jalur hasil pencocokan terminal tidak cocok dengan "
+                                 "posisi bus live koridor ini, jadi tidak ditampilkan.")
+                    continue
+            if math.hypot((a["lat"] - b["lat"]) * 111, (a["lon"] - b["lon"]) * 111) < 0.5:
+                # Koridor loop (asal = tujuan): plan A->B akan mengambil
+                # leg koridor lain yang salah. Jujur: belum tersedia.
+                last_note = "Koridor loop (asal dan tujuan sama) — jalur belum tersedia."
+                continue
+            # (a) MOTIS GTFS
+            try:
+                res = _motis_plan_bus(a, b, koridor=koridor)
+            except Exception:
+                res = None
+            if res:  # leg GTFS sudah divalidasi nama rute + kedua ujung
+                return {**base, "polyline": res["polyline"], "stops": res["stops"],
+                        "source": "motis-gtfs",
+                        "note": (f"Jalur trayek resmi ({res.get('agency') or ''} "
+                                 f"{res.get('route') or ''}).".strip())}
+            # (b) OSRM + halte MOTIS di dekat garis
+            poly = _osrm_route(a, b)
+            if poly and len(poly) >= 2:
+                if not _route_matches_buses(poly, service, code, koridor):
+                    last_note = ("Jalur hasil pencocokan terminal tidak cocok dengan "
+                                 "posisi bus live koridor ini, jadi tidak ditampilkan.")
+                    continue
+                stops = _motis_stops_near(poly)
+                return {**base, "polyline": poly, "stops": stops, "source": "osrm",
+                        "note": "Jalur = rute jalan raya (perkiraan), bukan trayek resmi."}
         return {**base, "polyline": [], "stops": [], "source": "none",
-                "note": "Jalur koridor ini belum tersedia."}
-    return cached(f"fms:route:{service}:{code}:{koridor}", 86400, go)
+                "note": last_note}
+    return cached(f"fms:route:v7:{service}:{code}:{koridor}", 86400, go)
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):

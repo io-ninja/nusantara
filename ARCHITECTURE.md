@@ -654,3 +654,26 @@ mengembalikan teks (`koridor`, `rute`, `origin`, `toward`, `color`,
   v1.3.2 tidak tersentuh.
 - **Paritas:** `server.js` memuat logika yang sama (`motisPlanBus`,
   `osrmRoute`, `fmsKoridorRoute`, endpoint yang sama) untuk jalan lokal.
+- **Perbaikan v1.6.3 (2026-12-08 sore, laporan Asca "selain AKAP ga
+  bener"):** pemindaian 254 koridor non-AKAP menunjukkan koordinat bus
+  BRT/Teman Bus benar di kotanya, KSPN mentahnya **sudah benar** (bukan
+  tertukar; satu-satunya bus KSPN live saat itu CAB031 Manado
+  1,532/124,916), Perintis **0 bus** di semua koridor yang dikembalikan
+  FMS — yang salah adalah **jalur koridornya**: Perintis BNA
+  ID-AC-P03 (Sinabang–Sibigo, Aceh) tergambar di Kalimantan
+  (bbox -0,4..0,14 / 117,24..117,46), TJI 2B mengambil leg GTFS 3A,
+  koridor loop asal=tujuan mengambil leg lain. Akar: `city` KSPN/
+  Perintis kosong di FMS → jangkar kota kosong; kata "bus" bukan kata
+  generik sehingga "Terminal Bus Sinabang" cocok ke kandidat mana pun
+  yang mengandung "bus"; leg MOTIS pertama diterima tanpa validasi.
+  Perbaikan (proxy + server.js): kota diturunkan dari sufiks kode
+  layanan; kata generik diperluas (`bus`, `kota`, `kabupaten`, …);
+  kata pembeda wajib cocok sebagai kata utuh; kandidat >600 km dari
+  jangkar kota ditolak; origin/toward string koordinat dipakai
+  langsung; koridor loop → `source:"none"` jujur; leg MOTIS wajib
+  cocok nama rute vs kode koridor dan garisnya ≤3 km dari kedua ujung;
+  garis akhir divalidasi ke posisi bus live (≥3 bus, <34% dalam 2,5 km
+  dari garis → tidak ditampilkan); cache jalur `fms:route:v2:...`.
+  Sekalian: Metro Jabar Trans (`layanan_code` null, koridorTBS menolak
+  semua kode) ditandai `available:false`; bus live membawa `rute`;
+  id bus unik per layanan/koridor.

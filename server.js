@@ -617,7 +617,7 @@ function fmsNormBus(raw, service, layanan, koridor, rute) {
     return Number.isNaN(n) ? null : n;
   };
   return {
-    id: `fms:${service}:${bus || plate}`,
+    id: ["fms", service, layanan || "", koridor || "", bus || plate || ""].filter(Boolean).join(":"),
     label, bus: bus || null, plate,
     service, layanan, koridor, rute: rute ?? null,
     lat, lon,
@@ -635,14 +635,28 @@ async function fmsServices() {
       const layanan = [];
       for (const item of data || []) {
         if (!item || typeof item !== "object") continue;
-        const code = item[cfg.codeField];
+        const code = item[cfg.codeField] || null;
+        // KSPN/Perintis: city kosong di FMS, tapi kode berbentuk
+        // "MDN-Medan" / "BNA-Banda Aceh" — sufiksnya kota layanan.
+        // Tanpa kota ini jangkar geocode jalur koridor kosong dan
+        // terminal bisa salah cocok ke pulau lain (kasus Perintis
+        // Sinabang-Sibigo -> Kalimantan, 2026-12-08).
+        let city = item.city;
+        if (!city && code && String(code).includes("-")) {
+          city = String(code).split("-").slice(1).join(" ").trim() || null;
+        }
+        const koridorCount = parseInt(item.jml_koridor || item.jml_trayek, 10);
         layanan.push({
           code,
           name: item.nama_layanan || item.bptd_name || code,
-          city: item.city,
+          city,
           bptd: item.bptd_name,
-          koridor_count: item.jml_koridor || item.jml_trayek,
+          koridor_count: Number.isNaN(koridorCount) ? null : koridorCount,
           timezone: item.timezone,
+          // Metro Jabar Trans (TBS): layanan_code null di FMS dan
+          // koridorTBS menolak semua tebakan kode — tandai tidak
+          // tersedia, jangan tampilkan seolah bisa dipilih.
+          available: Boolean(code),
         });
       }
       out.push({ service: key, label: cfg.label, count: layanan.length, layanan });
@@ -679,10 +693,15 @@ async function fmsLive(service, code, koridor) {
   const cfg = FMS_SERVICES[service];
   return cached(`fms:live:${service}:${code}:${koridor}`, 30, async () => {
     const data = await fmsGet(cfg.live, { [cfg.codeParam]: code, koridor });
+    let rute = null;
+    try {
+      const itemKor = (await fmsKoridor(service, code)).find((k) => String(k.koridor) === String(koridor));
+      rute = itemKor ? itemKor.rute : null;
+    } catch {}
     const buses = [];
     let skipped = 0;
     for (const item of data || []) {
-      const b = fmsNormBus(item, service, code, koridor);
+      const b = fmsNormBus(item, service, code, koridor, rute);
       if (b) buses.push(b);
       else skipped++;
     }
@@ -796,7 +815,11 @@ function distToPolylineM(p, poly) {
   return best;
 }
 
-const GENERIC_TERMINAL_WORDS = new Set(["terminal", "halte", "stasiun", "shelter", "pool", "tipe"]);
+const GENERIC_TERMINAL_WORDS = new Set(["terminal", "halte", "stasiun", "shelter", "pool",
+  "tipe", "bus", "kota", "kabupaten", "kab", "provinsi", "prov", "angkutan",
+  "umum", "jalan", "jl", "raya", "kelas", "transferpoint", "transit",
+  "puskesmas", "bandara", "pelabuhan", "tugu", "simpang", "masjid",
+  "kantor", "gedung", "spbu", "empat"]);
 
 function distinctiveTokens(name) {
   // Kata pembeda dari nama terminal: buang kata generik ('terminal',
@@ -830,9 +853,19 @@ async function pickTerminal(name, city, other = null) {
   // kata pembeda nama harus cocok (bukan sekadar 'terminal'), dekat
   // dengan kota layanan dan dengan ujung satunya didahulukan.
   if (!name) return null;
+  // Sebagian origin/toward Perintis berupa string koordinat mentah
+  // ("3.1959,97.3430") — pakai langsung, jangan di-geocode sebagai nama.
+  const cm = String(name).match(/^\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)\s*$/);
+  if (cm) {
+    const lat = parseFloat(cm[1]), lon = parseFloat(cm[2]);
+    if (ID_LAT[0] <= lat && lat <= ID_LAT[1] && ID_LON[0] <= lon && lon <= ID_LON[1]) {
+      return { name: String(name), lat, lon, type: "COORD", stopId: null, modes: [] };
+    }
+  }
   let cityClean = "";
   if (city) cityClean = city.replace("KAB.", "").replace("KOTA", "").replace("Kab.", "").trim().replace(/^[ .]+|[ .]+$/g, "");
-  const tokens = distinctiveTokens(name);
+  let tokens = distinctiveTokens(name);
+  if (!tokens.length) tokens = String(name).toLowerCase().match(/[a-z0-9]+/g) || []; // nama hanya kata generik, mis. "Pelabuhan"
   const distinct = tokens.join(" ");
   const queries = [];
   for (const q of [`${distinct} ${cityClean}`.trim(), `${name} ${cityClean}`.trim(), distinct, name.trim()]) {
@@ -850,17 +883,24 @@ async function pickTerminal(name, city, other = null) {
     let s = 0;
     if (c.type === "STOP") s += 3;
     if (c.modes.includes("BUS")) s += 2;
-    const nm = (c.name || "").toLowerCase();
+    const candTokens = new Set((c.name || "").toLowerCase().match(/[a-z0-9]+/g) || []);
     if (tokens.length) {
-      const hits = tokens.filter((t) => nm.includes(t)).length;
+      // Kata pembeda harus cocok sebagai kata utuh, bukan substring dan
+      // bukan kata generik ("bus" sudah dibuang dari tokens):
+      // "Terminal Bus Sinabang" hanya boleh cocok ke kandidat yang
+      // benar-benar mengandung "sinabang".
+      let hits = tokens.filter((t) => candTokens.has(t)).length;
+      if (candTokens.has(tokens.join(""))) hits = tokens.length; // "Gunung Pati" -> "gunungpati"
       if (hits === 0) return -99; // tidak mengandung satu pun kata pembeda -> tolak
       s += 2 * hits;
       if (hits === tokens.length) s += 2;
     }
     if (anchor) {
       const d = Math.hypot((c.lat - anchor.lat) * 111, (c.lon - anchor.lon) * 111);
-      if (d <= 100) s += 3;
-      else if (d > 200) s -= 5;
+      if (d <= 50) s += 4;
+      else if (d <= 150) s += 2;
+      else if (d > 600) return -99; // beda pulau dari kota layanan -> tolak
+      else if (d > 300) s -= 2; // koridor rural bisa jauh dari kota layanan (Sinabang ~340 km dari Banda Aceh)
     }
     if (other) {
       const d = Math.hypot((c.lat - other.lat) * 111, (c.lon - other.lon) * 111);
@@ -870,10 +910,10 @@ async function pickTerminal(name, city, other = null) {
     return s;
   };
   cands.sort((a, b) => score(b) - score(a));
-  return score(cands[0]) > 0 ? cands[0] : null;
+  return score(cands[0]) >= 0 ? cands[0] : null;
 }
 
-async function motisPlanBus(a, b) {
+async function motisPlanBus(a, b, koridor = null) {
   // Rencanakan rute A->B lewat MOTIS; kembalikan leg BUS + polyline + stops
   // dari itinerary pertama yang punya leg BUS, atau null.
   let d;
@@ -897,6 +937,16 @@ async function motisPlanBus(a, b) {
         poly = [];
       }
       if (poly.length < 2) continue;
+      // Leg harus benar-benar koridor ini, bukan leg BUS pertama yang
+      // kebetulan lewat (kasus TJI 2B -> leg 3A, 2026-12-08): nama rute
+      // GTFS harus cocok dengan kode koridor FMS, dan garisnya harus
+      // menjangkau kedua ujung koridor.
+      const normRoute = (x) => String(x || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      const kr = normRoute(koridor);
+      const lr = normRoute(leg.displayName || leg.routeShortName || "");
+      if (kr && lr && !lr.includes(kr) && !kr.includes(lr)) continue;
+      if (distToPolylineM([a.lat, a.lon], poly) > 3000
+          || distToPolylineM([b.lat, b.lon], poly) > 3000) continue;
       const stops = [];
       const seen = new Set();
       for (const st of [leg.from, ...(leg.intermediateStops || []), leg.to]) {
@@ -970,12 +1020,30 @@ async function osrmRoute(a, b) {
   }
 }
 
+async function routeMatchesBuses(poly, service, code, koridor) {
+  // Garis hasil pencocokan terminal harus cocok dengan posisi bus live
+  // koridor ini. Tanpa bus live / bus sedikit: tidak bisa divalidasi,
+  // terima. >=3 bus dan <34% dalam 2,5 km dari garis: garis salah tempat.
+  if (!poly || poly.length < 2) return false;
+  let buses = [];
+  try {
+    buses = (await fmsLive(service, code, koridor)).buses;
+  } catch {
+    return true;
+  }
+  if (buses.length < 3) return true;
+  const step = Math.max(1, Math.floor(poly.length / 800));
+  const sample = poly.filter((_, i) => i % step === 0);
+  const near = buses.filter((bus) => distToPolylineM([bus.lat, bus.lon], sample) <= 2500).length;
+  return near / buses.length >= 0.34;
+}
+
 async function fmsKoridorRoute(service, code, koridor) {
   // Jalur + halte satu koridor (cache 24 jam). Prioritas: (a) MOTIS GTFS
   // — geometri trayek resmi + halte dari leg BUS; (b) OSRM (rute jalan raya,
   // perkiraan) + halte MOTIS map/stops di dekat garis. AKAP tidak punya
   // koridor dan tidak pernah masuk ke sini.
-  return cached(`fms:route:${service}:${code}:${koridor}`, 86400, async () => {
+  return cached(`fms:route:v7:${service}:${code}:${koridor}`, 86400, async () => {
     const korList = await fmsKoridor(service, code);
     const item = korList.find((k) => String(k.koridor) === String(koridor));
     if (!item) {
@@ -991,30 +1059,70 @@ async function fmsKoridorRoute(service, code, koridor) {
         }
       }
     } catch {}
-    const a = await pickTerminal(item.origin, city);
-    const b = a ? await pickTerminal(item.toward, city, a) : null;
-    if (!a || !b) {
-      return { ...base, polyline: [], stops: [], source: "none", note: "Terminal koridor ini tidak ditemukan di peta." };
+    // Pasangan ujung yang dicoba: (origin, toward) dari FMS, lalu ujung
+    // teks rute — origin/toward kadang hanya nama kota (TJTM JTM4:
+    // Gresik->Lamongan, padahal rutenya Terminal Bunder - Pelabuhan
+    // Paciran) atau tidak konsisten dengan rute.
+    const pairs = [[item.origin, item.toward]];
+    const parts = String(item.rute || "").split(/\s+-\s+/).map((x) => x.trim()).filter(Boolean);
+    if (parts.length >= 2) {
+      const pair = [parts[0], parts[parts.length - 1]];
+      if (JSON.stringify(pair) !== JSON.stringify(pairs[0])) pairs.push(pair);
     }
-    // (a) MOTIS GTFS
-    let res = null;
-    try {
-      res = await motisPlanBus(a, b);
-    } catch {
-      res = null;
+    let lastNote = "Jalur koridor ini belum tersedia.";
+    for (const [aName, bName] of pairs) {
+      const a = await pickTerminal(aName, city);
+      const b = a ? await pickTerminal(bName, city, a) : null;
+      if (!a || !b) {
+        lastNote = "Terminal koridor ini tidak ditemukan di peta.";
+        continue;
+      }
+      // Ujung koridor harus masuk akal terhadap bus live-nya:
+      // "Asrama Haji" Palembang pernah cocok ke Asrama Haji Jakarta,
+      // "Taman Lansia" Solo ke Jawa Timur — garisnya melewati bus di
+      // awal sehingga validasi garis saja lolos.
+      let liveBuses = [];
+      try {
+        liveBuses = (await fmsLive(service, code, koridor)).buses;
+      } catch {}
+      if (liveBuses.length >= 3) {
+        const nearestKm = (pt) => Math.min(...liveBuses.map((bus) =>
+          Math.hypot((pt.lat - bus.lat) * 111, (pt.lon - bus.lon) * 111)));
+        if (nearestKm(a) > 60 || nearestKm(b) > 60) {
+          lastNote = "Jalur hasil pencocokan terminal tidak cocok dengan posisi bus live koridor ini, jadi tidak ditampilkan.";
+          continue;
+        }
+      }
+      if (Math.hypot((a.lat - b.lat) * 111, (a.lon - b.lon) * 111) < 0.5) {
+        // Koridor loop (asal = tujuan): plan A->B akan mengambil leg
+        // koridor lain yang salah. Jujur saja: jalur belum tersedia.
+        lastNote = "Koridor loop (asal dan tujuan sama) — jalur belum tersedia.";
+        continue;
+      }
+      // (a) MOTIS GTFS
+      let res = null;
+      try {
+        res = await motisPlanBus(a, b, koridor);
+      } catch {
+        res = null;
+      }
+      if (res) { // leg GTFS sudah divalidasi nama rute + kedua ujung
+        return { ...base, polyline: res.polyline, stops: res.stops, source: "motis-gtfs",
+                 note: `Jalur trayek resmi (${res.agency || ""} ${res.route || ""}).`.trim() };
+      }
+      // (b) OSRM + halte MOTIS di dekat garis
+      const poly = await osrmRoute(a, b);
+      if (poly && poly.length >= 2) {
+        if (!await routeMatchesBuses(poly, service, code, koridor)) {
+          lastNote = "Jalur hasil pencocokan terminal tidak cocok dengan posisi bus live koridor ini, jadi tidak ditampilkan.";
+          continue;
+        }
+        const stops = await motisStopsNear(poly);
+        return { ...base, polyline: poly, stops, source: "osrm",
+                 note: "Jalur = rute jalan raya (perkiraan), bukan trayek resmi." };
+      }
     }
-    if (res) {
-      return { ...base, polyline: res.polyline, stops: res.stops, source: "motis-gtfs",
-               note: `Jalur trayek resmi (${res.agency || ""} ${res.route || ""}).`.trim() };
-    }
-    // (b) OSRM + halte MOTIS di dekat garis
-    const poly = await osrmRoute(a, b);
-    if (poly && poly.length >= 2) {
-      const stops = await motisStopsNear(poly);
-      return { ...base, polyline: poly, stops, source: "osrm",
-               note: "Jalur = rute jalan raya (perkiraan), bukan trayek resmi." };
-    }
-    return { ...base, polyline: [], stops: [], source: "none", note: "Jalur koridor ini belum tersedia." };
+    return { ...base, polyline: [], stops: [], source: "none", note: lastNote };
   });
 }
 

@@ -182,7 +182,7 @@ footer{flex:none;font-size:11px;padding:6px 12px;border-top:3px solid var(--ink)
   <div class="mapbtns"><button id="btnRefresh">↻ Refresh</button></div>
   <div id="detail" class="panel"></div>
 </main>
-<footer>NUSANTARA v1.6.2 — SEPOOR + SEGARA + ANGKASA + KOMODITAS + BUS dalam satu peta · pemakaian pribadi</footer>
+<footer>NUSANTARA v1.6.3 — SEPOOR + SEGARA + ANGKASA + KOMODITAS + BUS dalam satu peta · pemakaian pribadi</footer>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 const DATA_B64="__DATA_B64__";
@@ -534,10 +534,10 @@ const BUS_FALLBACK=[
 const BUS_LAYANAN_FALLBACK={
   brt:[{code:"TSMG",name:"Trans Semarang"}],
   tbs:[{code:"TBBS",name:"TBBS"}],
-  kspn:[{code:"MDN",name:"Medan"}],
-  perintis:[{code:"BNA",name:"Banda Aceh"}],
+  kspn:[{code:"MDN-Medan",name:"Medan"}],
+  perintis:[{code:"BNA-Banda Aceh",name:"Banda Aceh"}],
 };
-const BUS_KORIDOR_FALLBACK={brt:{TSMG:"1"},tbs:{TBBS:"K1BM"},kspn:{MDN:"ID-SU-K01"},perintis:{BNA:"ID-AC-P03"}};
+const BUS_KORIDOR_FALLBACK={brt:{TSMG:"1"},tbs:{TBBS:"K1BM"},kspn:{"MDN-Medan":"ID-SU-K01"},perintis:{"BNA-Banda Aceh":"ID-AC-P03"}};
 const BUS_CAP=2000,BUS_ICON_CAP=300;
 let buses=[],busMarkers=new Map(),busById=new Map(),busSearchCache=new Map();
 let busLayer=L.layerGroup(),busRouteLayer=L.layerGroup(),busRouteKey=null,busTimer=null,busService="brt",busLayanan=null,busKoridor=null;
@@ -674,8 +674,11 @@ function normBusList(d){
   return (Array.isArray(arr)?arr:[]).map(b=>normBus(b)).filter(Boolean);
 }
 function normLayananItem(l){
-  if(typeof l==="string")return{code:l,name:l};
-  return{code:String(l.code||l.id||l.kode||""),name:l.name||l.label||l.code||l.id||""};
+  if(typeof l==="string")return{code:l,name:l,available:true};
+  // Layanan tanpa kode dari FMS (Metro Jabar Trans: layanan_code null)
+  // tetap ditampilkan sebagai opsi nonaktif, bukan hilang diam-diam.
+  const code=String(l.code||l.id||l.kode||"");
+  return{code,name:l.name||l.label||l.code||l.id||"",city:l.city||"",available:l.available!==false&&!!code};
 }
 async function loadBusServices(){
   try{
@@ -712,10 +715,12 @@ function loadBusLayanan(){
     if(flat.length)list=flat;
   }
   if(!list||!list.length)list=BUS_LAYANAN_FALLBACK[busService]||[];
-  busLayananList=list.map(normLayananItem).filter(l=>l.code);
+  busLayananList=list.map(normLayananItem).filter(l=>l.name);
   $("busPickers").style.display=busLayananList.length?"block":"none";
-  $("busLayananSel").innerHTML=busLayananList.map(l=>`<option value="${l.code}">${l.name} (${l.code})</option>`).join("");
-  let def=busLayananList[0];
+  $("busLayananSel").innerHTML=busLayananList.map(l=>l.available
+    ?`<option value="${l.code}">${l.city&&!l.name.includes(l.city)?l.city+" — ":""}${l.name} (${l.code})</option>`
+    :`<option value="" disabled>${l.name} — kode belum tersedia dari FMS</option>`).join("");
+  let def=busLayananList.find(l=>l.available);
   if(busService==="brt"){const t=busLayananList.find(l=>l.code==="TSMG");if(t)def=t;}
   busLayanan=def?def.code:null;
   if(def)$("busLayananSel").value=def.code;
@@ -733,7 +738,7 @@ async function loadBusKoridor(){
     const fb=(BUS_KORIDOR_FALLBACK[busService]||{})[busLayanan];
     if(fb)busKoridorList=[{code:fb,name:"Koridor "+fb}];
   }
-  $("busKoridorSel").innerHTML=busKoridorList.map(k=>`<option value="${k.code}">${k.name}</option>`).join("");
+  $("busKoridorSel").innerHTML=busKoridorList.map(k=>`<option value="${k.code}">${k.code} — ${k.name}</option>`).join("");
   let def=busKoridorList[0];
   if(busService==="brt"){const one=busKoridorList.find(k=>k.code==="1");if(one)def=one;}
   busKoridor=def?def.code:null;
