@@ -68,6 +68,8 @@ table.sched{width:100%;border-collapse:collapse;font-size:12px;margin-top:6px}
 table.sched td,table.sched th{border-bottom:1px dashed #bbb;padding:3px 4px;text-align:left}
 table.sched tr.now{background:var(--accent)}
 .plane-ico,.ship-ico{display:flex;align-items:center;justify-content:center;background:none;border:none}
+.bus-stop-ico{background:none;border:none}
+.bus-stop-dot{width:14px;height:14px;margin:2px;border-radius:50%;background:#fff;border:2px solid #141414;box-shadow:1px 1px 0 rgba(0,0,0,.45);cursor:pointer}
 .plane-ico svg,.ship-ico svg{filter:drop-shadow(1px 1px 0 rgba(0,0,0,.5))}
 footer{flex:none;font-size:11px;padding:6px 12px;border-top:3px solid var(--ink);background:var(--paper)}
 @media(pointer:coarse){button{min-height:42px}.item{padding:11px}}
@@ -180,7 +182,7 @@ footer{flex:none;font-size:11px;padding:6px 12px;border-top:3px solid var(--ink)
   <div class="mapbtns"><button id="btnRefresh">↻ Refresh</button></div>
   <div id="detail" class="panel"></div>
 </main>
-<footer>NUSANTARA v1.6.1 — SEPOOR + SEGARA + ANGKASA + KOMODITAS + BUS dalam satu peta · pemakaian pribadi</footer>
+<footer>NUSANTARA v1.6.2 — SEPOOR + SEGARA + ANGKASA + KOMODITAS + BUS dalam satu peta · pemakaian pribadi</footer>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 const DATA_B64="__DATA_B64__";
@@ -550,36 +552,94 @@ function setBusRouteNote(t){$("busRouteNote").textContent=t;$("busRouteNote").st
 // jadi tidak ada garis untuknya: hanya marker bus yang bergerak.
 // Sumber garis: MOTIS GTFS bila ada, kalau tidak OSRM (rute jalan raya,
 // perkiraan — bukan trayek resmi). Lihat /api/bus/koridor/route.
+let busRouteRenderer=null;
+function getBusRouteRenderer(){
+  // Renderer SVG di pane sendiri (z 450: di atas canvas overlay 400, di
+  // bawah markerPane 600). Path SVG adalah elemen DOM, jadi klik/hover
+  // garis koridor benar-benar sampai — beda dengan polyline canvas yang
+  // kliknya dimakan canvas dotRenderer di atasnya (akar defek halte
+  // v1.6.0/v1.6.1). Pane Leaflet pointer-events:none kecuali elemen
+  // .leaflet-interactive, jadi garis hanya menangkap klik tepat di
+  // garisnya dan tidak menghalangi klik lain di peta.
+  if(!busRouteRenderer){
+    if(!map.getPane("busRoutePane")){map.createPane("busRoutePane");map.getPane("busRoutePane").style.zIndex=450;}
+    busRouteRenderer=L.svg({pane:"busRoutePane",padding:.5});
+  }
+  return busRouteRenderer;
+}
 async function loadBusRoute(){
   const key=(busService==="akap"||!busLayanan||!busKoridor)?null:`${busService}|${busLayanan}|${busKoridor}`;
   if(key&&key===busRouteKey)return; // sudah digambar untuk koridor ini
   busRouteKey=key;
   busRouteLayer.clearLayers();
-  if(!key){setBusRouteNote("");return;}
+  if(!key){
+    // Jujur di sidebar, jangan diam saja: AKAP memang tanpa koridor/jalur.
+    setBusRouteNote(busService==="akap"?"AKAP tidak punya koridor/jalur tetap — hanya marker bus yang bergerak.":"");
+    return;
+  }
   try{
     const d=await busJSON(`${API_BASE}/api/bus/koridor/route?service=${busService}&code=${encodeURIComponent(busLayanan)}&koridor=${encodeURIComponent(busKoridor)}`);
     if(busRouteKey!==key)return; // koridor sudah berganti selagi fetch berjalan
     const pts=(Array.isArray(d.polyline)?d.polyline:[]).filter(p=>Array.isArray(p)&&isFinite(+p[0])&&isFinite(+p[1]));
     const stops=(Array.isArray(d.stops)?d.stops:[]).filter(s=>isFinite(+s.lat)&&isFinite(+s.lon));
-    if(pts.length<2){setBusRouteNote(d.note||"Jalur koridor belum tersedia.");return;}
+    if(pts.length<2){
+      // Sumber route kosong (mis. Perintis yang FMS-nya 0 koridor):
+      // sidebar harus bilang terus terang, bukan diam saja. busRouteKey
+      // direset supaya percobaan berikutnya (ganti koridor / nyalakan
+      // ulang layer) benar-benar fetch ulang, bukan kena cache kunci.
+      busRouteKey=null;
+      setBusRouteNote(`Jalur koridor belum tersedia${d.note?" — "+d.note:""}`);
+      return;
+    }
     const col=busColor(busService);
-    L.polyline(pts,{color:"#141414",weight:7,opacity:0.85}).addTo(busRouteLayer);
-    L.polyline(pts,{color:col,weight:4,opacity:0.95}).addTo(busRouteLayer);
+    const kor=busKoridorList.find(k=>k.code===busKoridor)||{};
+    const ruteName=d.rute||kor.rute||kor.name||"";
+    const routeTitle=`Koridor ${busKoridor}${ruteName?" — "+ruteName:""}`;
+    const renderer=getBusRouteRenderer();
+    L.polyline(pts,{renderer,color:"#141414",weight:7,opacity:0.85,interactive:false}).addTo(busRouteLayer);
+    const line=L.polyline(pts,{renderer,color:col,weight:4,opacity:0.95,interactive:true});
+    line.bindTooltip(escHtml(routeTitle),{sticky:true,direction:"top",offset:[0,-6]});
+    line.bindPopup(`<b>🚌 ${escHtml(routeTitle)}</b>`);
+    line.on("click",()=>{showBusRoute(d,pts.length,stops.length);line.openPopup();});
+    line.addTo(busRouteLayer);
     stops.forEach(s=>{
-      const m=L.circleMarker([+s.lat,+s.lon],{radius:7,color:"#141414",weight:2,fillColor:"#ffffff",fillOpacity:1,interactive:true});
+      // Halte = marker DOM (divIcon), BUKAN circleMarker canvas (v1.6.2).
+      // Peta ini punya DUA canvas full-map bertumpuk di overlayPane:
+      // renderer default (kereta, garis jalur, halte lama) dan dotRenderer
+      // (titik pesawat/kapal/kopdes), yang terpasang belakangan. Leaflet
+      // mengikat _onClick/_onMouseMove canvas ke elemen canvas-nya, jadi
+      // hanya canvas PALING ATAS yang menerima klik/hover — halte di
+      // canvas bawah tidak pernah menerima event-nya (terbukti di cek
+      // browser v1.6.0/v1.6.1: klik persis di lingkaran putih = tidak ada
+      // popup/tooltip/panel). Marker DOM hidup di markerPane di atas kedua
+      // canvas — jalur yang sama dengan ikon bus, yang kliknya terbukti
+      // jalan. zIndexOffset negatif: ikon bus tetap di atas halte bila
+      // bus sedang berhenti tepat di halte itu.
+      const m=L.marker([+s.lat,+s.lon],{icon:L.divIcon({className:"bus-stop-ico",html:'<div class="bus-stop-dot"></div>',iconSize:[18,18],iconAnchor:[9,9]}),zIndexOffset:-500,keyboard:false});
       m.bindTooltip(escHtml(String(s.name||"Halte")),{direction:"top",offset:[0,-8]});
       m.bindPopup(`<b>🚏 ${escHtml(String(s.name||"Halte"))}</b>`);
       m.on("mouseover",()=>m.openTooltip());
-      m.on("click",()=>{m.openPopup();showBusStop(s,d.source,d.note);});
+      m.on("click",()=>{showBusStop(s,d.source,d.note);m.openPopup();});
       m.addTo(busRouteLayer);
-      if(m.bringToFront)m.bringToFront();
     });
     // Pilih layanan/koridor -> peta terbang ke jalur koridor itu.
     try{map.flyToBounds(L.latLngBounds(pts),{padding:[36,36]});}catch(e){}
     setBusRouteNote(`Jalur koridor: ${pts.length} titik, ${stops.length} halte${d.note?" — "+d.note:""}`);
   }catch(e){
-    if(busRouteKey===key)setBusRouteNote("Jalur koridor belum bisa dimuat.");
+    if(busRouteKey===key){busRouteKey=null;setBusRouteNote("Jalur koridor belum bisa dimuat — coba ganti koridor atau nyalakan ulang layer Bus.");}
   }
+}
+function showBusRoute(d,nPts,nStops){
+  detailKind="busroute";detailRef=null;
+  const kor=busKoridorList.find(k=>k.code===busKoridor)||{};
+  const ruteName=d.rute||kor.rute||kor.name||"";
+  openDetail(`<h2>🚌 Koridor ${escHtml(busKoridor||"")}${ruteName?" — "+escHtml(ruteName):""}</h2>
+    ${kv("Layanan",escHtml(busLabel(busService)))}${busLayanan?kv("Kode layanan",escHtml(busLayanan)):""}
+    ${(d.origin||kor.origin)?kv("Asal",escHtml(d.origin||kor.origin)):""}
+    ${(d.toward||kor.toward)?kv("Tujuan",escHtml(d.toward||kor.toward)):""}
+    ${kv("Jalur",nPts+" titik · "+nStops+" halte")}
+    ${d.note?kv("Catatan",escHtml(d.note)):""}
+    ${kv("Sumber jalur",escHtml(d.source==="motis-gtfs"?"MOTIS (GTFS)":d.source==="osrm"?"OSRM (rute jalan raya) + MOTIS (halte)":"—"))}`);
 }
 function showBusStop(s,source,note){
   detailKind="busstop";detailRef=null;
@@ -678,7 +738,7 @@ async function loadBusKoridor(){
   if(busService==="brt"){const one=busKoridorList.find(k=>k.code==="1");if(one)def=one;}
   busKoridor=def?def.code:null;
   if(def)$("busKoridorSel").value=def.code;
-  if(!busKoridorList.length)setBusNote("Koridor belum bisa dimuat — coba lagi nanti.");
+  if(!busKoridorList.length)setBusNote("Koridor belum tersedia dari FMS untuk layanan ini — jalur koridor belum bisa dimunculkan.");
   busSourceChanged();
 }
 async function loadBuses(force){

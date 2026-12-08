@@ -210,6 +210,15 @@ Python yang sudah ada); lalu daftarkan toggle, marker, legenda, dan sumbernya.
 - **v1.3** (2026-12-08) — layer Koperasi Desa Merah Putih: 83.308 kopdes se-Indonesia (SIMKOPDES snapshot 13 Agu 2026, 1.039 titik gerai asli, label kejujuran di panel detail); min zoom 7 + cap 2.000 marker per viewport; masuk pencarian; footer + README diperbarui.
 - **v1.3.1** (2026-12-08) — panel detail Kopdes disamakan dengan gaya KOMODITAS v1.7: chip Layer + Total nasional, kotak kejujuran di atas baris, Jenis titik jadi baris (bukan badge), footer sumber + tautan Data titik (Parquet).
 - **v1.3.2** (2026-12-08) — perbaiki klik hasil pencarian terpadu yang mati: `renderList()` dulu mengikat `onclick` ke semua `.item` di halaman (termasuk hasil pencarian di `#searchRes`), menimpa handler pencarian — sekarang dibatasi ke `#list` saja.
+- **v1.6.2** (2026-12-08) — perbaiki klik halte bus yang mati: halte dulu
+  `circleMarker` di canvas renderer default, yang tertutup canvas
+  `dotRenderer` (titik pesawat/kopdes) di atasnya — hanya canvas paling
+  atas yang menerima klik/hover, jadi popup/tooltip nama halte tidak
+  pernah muncul. Halte kini marker DOM (`divIcon`) di markerPane, seperti
+  ikon bus; garis koridor digambar renderer SVG di pane sendiri supaya
+  bisa diklik (popup/panel nama koridor/rute) tanpa tertutup canvas titik.
+  Koridor tanpa sumber jalur (dan AKAP) menampilkan catatan jujur di
+  sidebar, bukan diam saja.
 - **v1.6.1** (2026-12-08) — perbaikan gerak bus putaran kedua: tick animasi
   `requestAnimationFrame` → `setInterval` 250 ms, dead-reckoning dijangkar
   ke `last_update` feed (cap 120 detik) + offset koreksi meluruh 3 detik,

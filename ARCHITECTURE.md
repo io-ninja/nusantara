@@ -625,8 +625,28 @@ mengembalikan teks (`koridor`, `rute`, `origin`, `toward`, `color`,
 - **Frontend** (`template.html`): `loadBusRoute()` dipanggil dari
   `busSourceChanged()` (ganti layanan/koridor) — mengambil rute sekali per
   koridor (`busRouteKey`), menggambar casing gelap (weight 7) + garis
-  warna koridor (weight 4) + halte sebagai `circleMarker` putih (radius 5,
-  tooltip nama, klik → panel detail halte via `showBusStop()`). Garis
+  warna koridor (weight 4, keduanya `interactive:false`) + halte sebagai
+  marker DOM `divIcon` lingkaran putih (tooltip nama saat hover, klik →
+  popup nama + panel detail halte via `showBusStop()`; `zIndexOffset`
+  negatif supaya ikon bus tetap di atas halte). **Jangan kembalikan
+  halte ke `circleMarker` canvas (pelajaran v1.6.2):** peta ini punya
+  dua canvas full-map bertumpuk di overlayPane — renderer default
+  (kereta, garis jalur, halte lama) dan `dotRenderer` (titik
+  pesawat/kapal/kopdes) yang terpasang belakangan di atasnya. Leaflet
+  mengikat `_onClick`/`_onMouseMove` canvas ke elemen canvas-nya, jadi
+  hanya canvas paling atas yang menerima klik/hover; halte di canvas
+  bawah tidak pernah menerima event (cek browser v1.6.0/v1.6.1: klik
+  persis di lingkaran putih = tidak ada popup/tooltip/panel). Marker
+  DOM hidup di markerPane di atas kedua canvas — jalur yang sama dengan
+  ikon bus, yang kliknya terbukti jalan. Garis koridor sendiri digambar
+  renderer SVG di pane khusus `busRoutePane` (z 450, di atas canvas
+  overlay, di bawah markerPane) supaya klik garis memunculkan
+  popup/panel nama koridor/rute (`showBusRoute()`) tanpa tertutup canvas
+  titik; casing-nya tetap `interactive:false`. Sumber route kosong
+  (`source:"none"`) dan AKAP menampilkan catatan jujur di sidebar
+  ("Jalur koridor belum tersedia — …" / "AKAP tidak punya
+  koridor/jalur tetap …"), dan kegagalan fetch me-reset `busRouteKey`
+  supaya bisa dicoba lagi. Garis
   hidup di `busRouteLayer` terpisah: ditambah saat layer Bus menyala,
   dibersihkan saat ganti koridor / ganti ke AKAP / layer dimatikan.
   Catatan sumber ditampilkan di `#busRouteNote` di bawah pemilih koridor.
