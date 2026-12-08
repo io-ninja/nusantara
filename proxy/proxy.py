@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""NUSANTARA proxy (standalone): kapal + pesawat untuk nusantara.i-o.my.id.
+"""NUSANTARA proxy (standalone): kapal + pesawat + bus untuk nusantara.i-o.my.id.
 
 Salinan mandiri dari logika proxy SEGARA (MarineTraffic + Open Waters + PELNI +
 BMKG) dan ANGKASA (Flightradar24 + OpenSky + adsb.fi + adsb.lol + OurAirports),
 digabung dalam satu proses supaya NUSANTARA tidak bergantung pada proxy SEGARA
 (:8092) maupun ANGKASA (:8093). Perubahan di proxy asal TIDAK otomatis masuk ke
-sini — sinkronkan manual bila perlu. Pemakaian pribadi."""
+sini — sinkronkan manual bila perlu. Pemakaian pribadi.
+
+Bus live ditambah 2026-12-08 dari API MitraDarat FMS (Ditjen Hubdat/Kemenhub):
+BRT Nusantara, Teman Bus, KSPN, Perintis, AKAP — lihat bagian "Bus" di bawah.
+Kredensial FMS hanya dari env FMS_EMAIL / FMS_PASSWORD (file .env mode 600 di
+VPS); token JWT tidak pernah dicetak/disimpan, hanya dipakai in-memory."""
 import json, math, os, time, threading, urllib.request, urllib.parse, http.cookiejar, re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -417,6 +422,224 @@ def merge_planes(lists):
                         if not cur.get(f) and p.get(f): cur[f] = p[f]
     return list(best.values())
 
+# ---------- Bus — MitraDarat FMS GPS (Ditjen Hubdat / Kemenhub) ----------
+# Sumber: API internal/partner MitraDarat FMS, dibagikan pemilik sebagai curl +
+# Postman collection (tidak ada dokumentasi publik). Dites live dari VPS
+# 2026-12-08: getToken + 13 endpoint GPS v1 jalan; IP VPS 43.159.43.206 sudah
+# di-whitelist untuk akun ini (getToken 401 "IP not allowed" bila IP belum
+# terdaftar). Kredensial HANYA dari env FMS_EMAIL / FMS_PASSWORD (file .env
+# mode 600 di VPS, dimuat service systemd via EnvironmentFile) — tidak pernah
+# di repo, log, atau chat. Token JWT dipakai in-memory saja sebagai header
+# Authorization; tidak pernah dicetak/disimpan (di log hanya panjang token).
+# Token berlaku 2 jam 24 menit (8640 detik) per expires_in getToken, BUKAN 24 jam.
+FMS_BASE = "https://mitradarat-fms.dephub.go.id"
+FMS_AUTH_URL = FMS_BASE + "/api/auth-service/auth/open/getToken"
+FMS_API = FMS_BASE + "/api/data-integration-service/gps/v1/"
+FMS_TOKEN_TTL = 8640  # 2 jam 24 menit
+FMS_TOKEN_REFRESH_BEFORE = 600  # refresh 10 menit sebelum kedaluwarsa
+# Batas koordinat Indonesia — dipakai untuk mendeteksi lat/lon yang tertukar.
+ID_LAT = (-11.0, 6.0)
+ID_LON = (95.0, 141.0)
+
+FMS_SERVICES = {  # service: label + endpoint list/koridor/live + nama param kode
+    "brt":      {"label": "BRT Nusantara", "list": "listLayananBRT",
+                 "koridor": "koridorBRT", "live": "lastPositionBRT",
+                 "code_param": "brt_code", "code_field": "brt_code"},
+    "tbs":      {"label": "Teman Bus", "list": "listLayananTBS",
+                 "koridor": "koridorTBS", "live": "lastPositionTBS",
+                 "code_param": "layanan_code", "code_field": "layanan_code"},
+    "kspn":     {"label": "KSPN", "list": "listLayananKSPN",
+                 "koridor": "koridorKSPN", "live": "lastPositionKSPN",
+                 "code_param": "layanan_code", "code_field": "layanan_code"},
+    "perintis": {"label": "Bus Perintis", "list": "listLayananPerintis",
+                 "koridor": "koridorPerintis", "live": "lastPositionPerintis",
+                 "code_param": "layanan_code", "code_field": "layanan_code"},
+}
+
+_fms_lock = threading.Lock()
+_fms_token = {"token": None, "exp": 0.0}
+
+def _fms_parse_expiry(expires_in):
+    """expires_in getToken berbentuk 'DD-MM-YYYY HH:MM:SS' (WIB) -> epoch."""
+    try:
+        import calendar
+        t = time.strptime(expires_in, "%d-%m-%Y %H:%M:%S")
+        return calendar.timegm(t) - 7 * 3600
+    except Exception:
+        return 0.0
+
+def fms_token(force=False):
+    """Token Bearer FMS, di-cache thread-safe; refresh ~10 menit sebelum
+    kedaluwarsa (masa berlaku 2j24m)."""
+    with _fms_lock:
+        now = time.time()
+        if (not force and _fms_token["token"]
+                and now < _fms_token["exp"] - FMS_TOKEN_REFRESH_BEFORE):
+            return _fms_token["token"]
+        email = os.environ.get("FMS_EMAIL")
+        password = os.environ.get("FMS_PASSWORD")
+        if not email or not password:
+            raise RuntimeError("FMS_EMAIL / FMS_PASSWORD belum disetel di environment")
+        body = urllib.parse.urlencode({"email": email, "password": password}).encode()
+        req = urllib.request.Request(
+            FMS_AUTH_URL, data=body,
+            headers={"Content-Type": "application/x-www-form-urlencoded",
+                     "User-Agent": UA})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                j = json.loads(r.read().decode("utf-8", "ignore"))
+        except Exception as e:
+            raise RuntimeError(f"getToken FMS gagal: {e}")
+        data = (j or {}).get("data") or {}
+        token = data.get("token")
+        if not token:
+            raise RuntimeError(f"getToken FMS tanpa token (success={j.get('success')})")
+        exp = _fms_parse_expiry(data.get("expires_in") or "")
+        if exp <= now:
+            exp = now + FMS_TOKEN_TTL
+        _fms_token["token"] = token
+        _fms_token["exp"] = exp
+        return token
+
+def fms_get(path, params=None):
+    """GET ke FMS GPS v1; kembalikan j['data'] (list/dict/None).
+    401 -> refresh token sekali lalu ulangi. 'Data Not Found' (data null)
+    adalah hasil kosong yang normal, bukan error."""
+    url = FMS_API + path
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
+    for attempt in (False, True):
+        token = fms_token(force=attempt)
+        req = urllib.request.Request(url, headers={
+            "Authorization": "Bearer " + token, "User-Agent": UA})
+        try:
+            with urllib.request.urlopen(req, timeout=25) as r:
+                j = json.loads(r.read().decode("utf-8", "ignore"))
+        except urllib.error.HTTPError as e:
+            if e.code == 401 and not attempt:
+                continue
+            raise RuntimeError(f"FMS {path} HTTP {e.code}")
+        except Exception as e:
+            raise RuntimeError(f"FMS {path} gagal: {e}")
+        return (j or {}).get("data")
+    raise RuntimeError(f"FMS {path} gagal setelah refresh token")
+
+def fms_fix_latlon(lat, lon):
+    """Koreksi BUG UPSTREAM: di lastPosition BRT & Teman Bus, field latitude /
+    longitude TERTUKAR (longitude berisi -7.x, latitude berisi 110.x). AKAP
+    sudah benar. Deteksi dari rentang: lat Indonesia [-11, 6], lon [95, 141].
+    Bila label terbalik (lat di luar [-11,6] atau lon di luar [95,141]), tukar
+    kembali. Koordinat yang sudah benar lolos tanpa perubahan; yang tetap di
+    luar Indonesia setelah ditukar dibuang (None, None)."""
+    try:
+        lat = float(lat); lon = float(lon)
+    except (TypeError, ValueError):
+        return None, None
+    if not (ID_LAT[0] <= lat <= ID_LAT[1]) or not (ID_LON[0] <= lon <= ID_LON[1]):
+        lat, lon = lon, lat
+    if not (ID_LAT[0] <= lat <= ID_LAT[1]) or not (ID_LON[0] <= lon <= ID_LON[1]):
+        return None, None
+    return lat, lon
+
+def fms_norm_bus(raw, service, layanan=None, koridor=None, rute=None):
+    """Normalisasi satu posisi bus ke skema bersama NUSANTARA. Kembalikan None
+    bila koordinat tidak bisa dipakai."""
+    lat, lon = fms_fix_latlon(raw.get("latitude"), raw.get("longitude"))
+    if lat is None:
+        return None
+    bus = (raw.get("bus") or "").strip()
+    plate = (raw.get("plate_number") or "").strip() or None
+    label = bus or plate or "(tanpa nama)"
+    def num(v):
+        try: return float(v)
+        except (TypeError, ValueError): return None
+    return {
+        "id": f"fms:{service}:{bus or plate}",
+        "label": label, "bus": bus or None, "plate": plate,
+        "service": service, "layanan": layanan, "koridor": koridor, "rute": rute,
+        "lat": lat, "lon": lon,
+        "speed": num(raw.get("speed")), "heading": num(raw.get("direct")),
+        "last_update": raw.get("last_update"),
+    }
+
+def fms_services():
+    """Daftar layanan keempat service bus (cache 1 jam)."""
+    def go():
+        out = []
+        for key, cfg in FMS_SERVICES.items():
+            data = fms_get(cfg["list"])
+            layanan = []
+            for item in (data or []):
+                if not isinstance(item, dict):
+                    continue
+                code = item.get(cfg["code_field"])
+                layanan.append({
+                    "code": code,
+                    "name": item.get("nama_layanan") or item.get("bptd_name") or code,
+                    "city": item.get("city"),
+                    "bptd": item.get("bptd_name"),
+                    "koridor_count": item.get("jml_koridor") or item.get("jml_trayek"),
+                    "timezone": item.get("timezone"),
+                })
+            out.append({"service": key, "label": cfg["label"],
+                        "count": len(layanan), "layanan": layanan})
+        return out
+    return cached("fms:services", 3600, go)
+
+def fms_koridor(service, code):
+    """Daftar koridor/trayek satu layanan (cache 1 jam)."""
+    cfg = FMS_SERVICES[service]
+    def go():
+        data = fms_get(cfg["koridor"], {cfg["code_param"]: code})
+        out = []
+        for item in (data or []):
+            if not isinstance(item, dict):
+                continue
+            is_ops = item.get("is_operasional")
+            if is_ops is None:
+                is_ops = item.get("is_ops")
+            out.append({
+                "koridor": item.get("koridor"),
+                "rute": item.get("rute"),
+                "origin": item.get("origin"), "toward": item.get("toward"),
+                "color": item.get("color_koridor"),
+                "jam_operasional": item.get("jam_operasional") or item.get("jam_ops"),
+                "is_operasional": is_ops,
+            })
+        return out
+    return cached(f"fms:koridor:{service}:{code}", 3600, go)
+
+def fms_live(service, code, koridor):
+    """Posisi live satu koridor (cache 30 detik). data null dari FMS
+    ('Data Not Found') = koridor tanpa bus live, bukan error."""
+    cfg = FMS_SERVICES[service]
+    def go():
+        data = fms_get(cfg["live"], {cfg["code_param"]: code, "koridor": koridor})
+        buses, skipped = [], 0
+        for item in (data or []):
+            b = fms_norm_bus(item, service, layanan=code, koridor=koridor)
+            if b:
+                buses.append(b)
+            else:
+                skipped += 1
+        return {"buses": buses, "total": len(buses), "skipped": skipped,
+                "empty": data is None}
+    return cached(f"fms:live:{service}:{code}:{koridor}", 30, go)
+
+def fms_akap():
+    """Semua posisi live AKAP (cache 45 detik)."""
+    def go():
+        data = fms_get("lastPositionAKAP")
+        buses, skipped = [], 0
+        for item in (data or []):
+            b = fms_norm_bus(item, "akap", layanan="AKAP")
+            if b:
+                buses.append(b)
+            else:
+                skipped += 1
+        return {"buses": buses, "total": len(buses), "skipped": skipped}
+    return cached("fms:akap", 45, go)
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -477,8 +700,75 @@ class H(BaseHTTPRequestHandler):
                     counts[name] = len(lst)
                 self.send_json({"planes": planes, "total": len(planes),
                                 "sources": counts, "ts": int(time.time())})
+            elif u.path == "/api/bus/services":
+                # Daftar layanan BRT (17), Teman Bus (7), KSPN (15), Perintis (32)
+                try:
+                    services = fms_services()
+                    self.send_json({"services": services,
+                                    "total_layanan": sum(s["count"] for s in services),
+                                    "ts": int(time.time())})
+                except Exception as e:
+                    self.send_json({"error": str(e)}, 502)
+            elif u.path == "/api/bus/koridor":
+                service = (q.get("service") or [""])[0]
+                code = (q.get("code") or [""])[0]
+                if service not in FMS_SERVICES or not code:
+                    self.send_json({"error": "butuh ?service=brt|tbs|kspn|perintis&code=..."}, 400)
+                else:
+                    try:
+                        kor = fms_koridor(service, code)
+                        self.send_json({"service": service, "code": code,
+                                        "koridor": kor, "total": len(kor),
+                                        "ts": int(time.time())})
+                    except Exception as e:
+                        self.send_json({"error": str(e)}, 502)
+            elif u.path == "/api/bus/live":
+                service = (q.get("service") or [""])[0]
+                code = (q.get("code") or [""])[0]
+                koridor = (q.get("koridor") or [""])[0]
+                if service not in FMS_SERVICES or not code or not koridor:
+                    self.send_json({"error": "butuh ?service=brt|tbs|kspn|perintis&code=...&koridor=..."}, 400)
+                else:
+                    try:
+                        res = fms_live(service, code, koridor)
+                        self.send_json({"service": service, "code": code,
+                                        "koridor": koridor, "buses": res["buses"],
+                                        "total": res["total"],
+                                        "note": "Tidak ada bus live di koridor ini saat dicek." if res["empty"] else None,
+                                        "ts": int(time.time())})
+                    except Exception as e:
+                        self.send_json({"error": str(e)}, 502)
+            elif u.path == "/api/bus/akap":
+                # Semua bus AKAP live; opsional ?bbox=S,W,N,E dan ?q= (cari plat/label)
+                try:
+                    res = fms_akap()
+                    buses = res["buses"]
+                    if "bbox" in q:
+                        try:
+                            s, w, n, e = [float(x) for x in q["bbox"][0].split(",")]
+                            buses = [b for b in buses
+                                     if s <= b["lat"] <= n and w <= b["lon"] <= e]
+                        except Exception:
+                            pass
+                    if "q" in q:
+                        needle = q["q"][0].lower()
+                        buses = [b for b in buses
+                                 if needle in (b.get("plate") or "").lower()
+                                 or needle in (b.get("label") or "").lower()]
+                    self.send_json({"buses": buses, "total": len(buses),
+                                    "total_live": res["total"],
+                                    "ts": int(time.time())})
+                except Exception as e:
+                    self.send_json({"error": str(e)}, 502)
             elif u.path == "/health":
-                self.send_json({"ok": True, "proxy": "nusantara"})
+                health = {"ok": True, "proxy": "nusantara"}
+                try:
+                    services = fms_services()
+                    health["bus"] = {"ok": True,
+                                     "services": {s["service"]: s["count"] for s in services}}
+                except Exception as e:
+                    health["bus"] = {"ok": False, "error": str(e)[:120]}
+                self.send_json(health)
             else:
                 self.send_json({"error": "not found"}, 404)
         except Exception as e:

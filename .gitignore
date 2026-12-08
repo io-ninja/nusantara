@@ -1,1 +1,3 @@
 cf_add_nusantara.js
+.env
+proxy/.env

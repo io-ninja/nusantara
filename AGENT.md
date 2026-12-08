@@ -17,7 +17,7 @@ A single static `index.html` (built from `template.html` by `build.py`) embeds t
 - `template.html` — source of truth for the frontend. Edit this, never `index.html`.
 - `build.py` — embeds the two payloads into `template.html`, writes `index.html` (~1.15 MB).
 - `index.html` — build output, deployed as-is.
-- `proxy/proxy.py` — NUSANTARA's own backend (ships + planes, stdlib only). Standalone copy of the SEGARA + ANGKASA proxy logic; runs as systemd service `nusantara-proxy` on 127.0.0.1:8094. Changes in the SEGARA/ANGKASA proxies do NOT flow here — sync manually if needed.
+- `proxy/proxy.py` — NUSANTARA's own backend (ships + planes + bus, stdlib only). Standalone copy of the SEGARA + ANGKASA proxy logic, plus the MitraDarat FMS bus client (`/api/bus/*`, creds from env `FMS_EMAIL`/`FMS_PASSWORD` only); runs as systemd service `nusantara-proxy` on 127.0.0.1:8094. Changes in the SEGARA/ANGKASA proxies do NOT flow here — sync manually if needed.
 - `server.js` — the same backend + frontend server in Node.js (no dependencies, Node 18+). For local runs where Python is unavailable: `node server.js` → http://localhost:8094. Keep in sync with `proxy/proxy.py` when the backend logic changes. Also serves `/` + `/index.html`.
 - `run-local.py` — local alternative: serves the frontend on :8084 and forwards `/api/*` to the backend (like nginx on the VPS). No longer the primary local path (the backend serves the frontend itself).
 
@@ -34,6 +34,7 @@ A single static `index.html` (built from `template.html` by `build.py`) embeds t
 | Trains | Embedded GAPEKA dataset + 168Railway realtime WebSocket `wss://realtime.168railway.com/ws/trains?v=2` (aggregate GPS only) | sim tick 2 s, WS live |
 | Ships | SEGARA proxy: MarineTraffic public-map endpoint (`marinetraffic.com/getData/get_data_json_4/...`) + Open Waters (`ais.openwaters.io/v1/vessels`) + PELNI (`jadwalkapal.id/api/live/`), deduped by MMSI/name | 60 s |
 | Planes | ANGKASA proxy: Flightradar24 feed (`data-cloud.flightradar24.com/zones/fcgi/feed.js`) + OpenSky (`opensky-network.org/api/states/all`) + adsb.fi + adsb.lol, deduped by ICAO24 | 15 s + 1 s dead-reckoning interpolation |
+| Bus (backend saja; layer peta menyusul) | MitraDarat FMS GPS (`mitradarat-fms.dephub.go.id/api/data-integration-service/gps/v1/`): BRT Nusantara, Teman Bus, KSPN, Perintis, AKAP — endpoint `/api/bus/services`, `/api/bus/koridor`, `/api/bus/live`, `/api/bus/akap`; token JWT 2j24m dari env; lat/lon BRT & Teman Bus dikoreksi di backend (tertukar di upstream) | live 30–45 dtk, daftar/koridor 1 jam |
 | Commodity polygons | BIG Satu Peta + Kementan Geoportal ArcGIS REST (per-viewport; exact `/query` URLs in ARCHITECTURE.md §4.1) | on map move |
 | Commodity points | Embedded: WFP Food Prices (HDX, https://data.humdata.org/dataset/wfp-food-prices-for-indonesia), BIG mineral (MapServer/24), BIG fishing ports (MapServer/0) | static |
 | Places | Embedded stations; BMKG ports via SEGARA proxy (`dataweb.bmkg.go.id/maritim/fisp/multi-api/wilpro_wport_en-id.json`); OurAirports via ANGKASA proxy (`davidmegginson.github.io/ourairports-data/airports.csv`) | static / 24 h cache |
