@@ -210,6 +210,16 @@ Python yang sudah ada); lalu daftarkan toggle, marker, legenda, dan sumbernya.
 - **v1.3** (2026-12-08) — layer Koperasi Desa Merah Putih: 83.308 kopdes se-Indonesia (SIMKOPDES snapshot 13 Agu 2026, 1.039 titik gerai asli, label kejujuran di panel detail); min zoom 7 + cap 2.000 marker per viewport; masuk pencarian; footer + README diperbarui.
 - **v1.3.1** (2026-12-08) — panel detail Kopdes disamakan dengan gaya KOMODITAS v1.7: chip Layer + Total nasional, kotak kejujuran di atas baris, Jenis titik jadi baris (bukan badge), footer sumber + tautan Data titik (Parquet).
 - **v1.3.2** (2026-12-08) — perbaiki klik hasil pencarian terpadu yang mati: `renderList()` dulu mengikat `onclick` ke semua `.item` di halaman (termasuk hasil pencarian di `#searchRes`), menimpa handler pencarian — sekarang dibatasi ke `#list` saja.
+- **v1.6.4** (2026-12-08) — panel detail AKAP kini menampilkan **Jenis**
+  dari field `jenis` FMS dengan label sederhana (mis. "AKAP (angkutan
+  penumpang antarkota antarprovinsi)"; "Barang (angkutan barang)" bila
+  FMS mengirimnya) dan baris **PO / Perusahaan**. Dump raw
+  `lastPositionAKAP` 2026-12-08 (1.485 bus, semuanya `jenis: "AKAP"`)
+  membuktikan FMS tidak mengirim nama PO/operator/perusahaan sama
+  sekali (keys hanya `jenis/plate_number/latitude/longitude/
+  last_update/direct/speed`), jadi PO ditampilkan "Tidak tersedia dari
+  FMS" — tidak ditebak dari plat. Backend (`proxy.py` + `server.js`)
+  meneruskan `jenis`, `jenis_label`, `po`; pencarian AKAP bisa per jenis.
 - **v1.6.3** (2026-12-08) — perbaiki data non-AKAP yang "aneh": (1) jalur
   koridor KSPN/Perintis bisa salah pulau (Perintis Sinabang–Sibigo
   tergambar di Kalimantan) karena kota layanan kosong di FMS sehingga

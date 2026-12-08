@@ -604,6 +604,25 @@ function fmsFixLatLon(lat, lon) {
   return [lat, lon];
 }
 
+function fmsJenisLabel(jenis) {
+  const j = String(jenis || "").trim();
+  const u = j.toUpperCase();
+  if (u === "AKAP") return "AKAP (angkutan penumpang antarkota antarprovinsi)";
+  if (u.includes("BARANG")) return "Barang (angkutan barang)";
+  return j || null;
+}
+
+function fmsPo(raw) {
+  // Dump raw lastPositionAKAP 2026-12-08 (1.485 bus): tidak ada field
+  // PO/operator/perusahaan; jangan menebak PO dari plat/nomor lambung.
+  for (const key of ["po", "nama_po", "perusahaan", "nama_perusahaan",
+                     "perusahaan_otobus", "operator", "company", "company_name"]) {
+    const v = raw[key];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return null;
+}
+
 function fmsNormBus(raw, service, layanan, koridor, rute) {
   // Normalisasi satu posisi bus ke skema bersama NUSANTARA. Kembalikan null
   // bila koordinat tidak bisa dipakai.
@@ -620,6 +639,9 @@ function fmsNormBus(raw, service, layanan, koridor, rute) {
     id: ["fms", service, layanan || "", koridor || "", bus || plate || ""].filter(Boolean).join(":"),
     label, bus: bus || null, plate,
     service, layanan, koridor, rute: rute ?? null,
+    jenis: String(raw.jenis || "").trim() || null,
+    jenis_label: fmsJenisLabel(raw.jenis),
+    po: fmsPo(raw),
     lat, lon,
     speed: num(raw.speed), heading: num(raw.direct),
     last_update: raw.last_update,
@@ -1236,7 +1258,7 @@ const server = http.createServer(async (req, res) => {
         }
         if (q.get("q")) {
           const needle = q.get("q").toLowerCase();
-          buses = buses.filter((b) => (b.plate || "").toLowerCase().includes(needle) || (b.label || "").toLowerCase().includes(needle));
+          buses = buses.filter((b) => [b.plate, b.label, b.jenis, b.jenis_label, b.po].some((v) => (v || "").toLowerCase().includes(needle)));
         }
         return sendJson(res, { buses, total: buses.length, total_live: r.total, ts: Math.floor(Date.now() / 1000) });
       } catch (e) {

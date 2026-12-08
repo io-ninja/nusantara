@@ -541,6 +541,31 @@ def fms_fix_latlon(lat, lon):
         return None, None
     return lat, lon
 
+def fms_jenis_label(jenis):
+    """Label bahasa sederhana untuk field jenis FMS (mis. AKAP/BARANG)."""
+    j = (jenis or "").strip()
+    u = j.upper()
+    if u == "AKAP":
+        return "AKAP (angkutan penumpang antarkota antarprovinsi)"
+    if "BARANG" in u:
+        return "Barang (angkutan barang)"
+    return j or None
+
+def fms_po(raw):
+    """Nama PO/perusahaan bila FMS suatu saat menyediakannya.
+
+    Dump raw lastPositionAKAP 2026-12-08 (1.485 bus) hanya berisi
+    jenis/plate_number/latitude/longitude/last_update/direct/speed —
+    tidak ada field PO/operator/perusahaan, jadi hasil saat ini None.
+    Jangan menebak PO dari plat/nomor lambung.
+    """
+    for key in ("po", "nama_po", "perusahaan", "nama_perusahaan",
+                "perusahaan_otobus", "operator", "company", "company_name"):
+        v = raw.get(key)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    return None
+
 def fms_norm_bus(raw, service, layanan=None, koridor=None, rute=None):
     """Normalisasi satu posisi bus ke skema bersama NUSANTARA. Kembalikan None
     bila koordinat tidak bisa dipakai."""
@@ -558,6 +583,9 @@ def fms_norm_bus(raw, service, layanan=None, koridor=None, rute=None):
                                    bus or plate or ""] if x),
         "label": label, "bus": bus or None, "plate": plate,
         "service": service, "layanan": layanan, "koridor": koridor, "rute": rute,
+        "jenis": (raw.get("jenis") or "").strip() or None,
+        "jenis_label": fms_jenis_label(raw.get("jenis")),
+        "po": fms_po(raw),
         "lat": lat, "lon": lon,
         "speed": num(raw.get("speed")), "heading": num(raw.get("direct")),
         "last_update": raw.get("last_update"),
@@ -1283,7 +1311,10 @@ class H(BaseHTTPRequestHandler):
                         needle = q["q"][0].lower()
                         buses = [b for b in buses
                                  if needle in (b.get("plate") or "").lower()
-                                 or needle in (b.get("label") or "").lower()]
+                                 or needle in (b.get("label") or "").lower()
+                                 or needle in (b.get("jenis") or "").lower()
+                                 or needle in (b.get("jenis_label") or "").lower()
+                                 or needle in (b.get("po") or "").lower()]
                     self.send_json({"buses": buses, "total": len(buses),
                                     "total_live": res["total"],
                                     "ts": int(time.time())})

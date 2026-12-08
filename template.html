@@ -182,7 +182,7 @@ footer{flex:none;font-size:11px;padding:6px 12px;border-top:3px solid var(--ink)
   <div class="mapbtns"><button id="btnRefresh">↻ Refresh</button></div>
   <div id="detail" class="panel"></div>
 </main>
-<footer>NUSANTARA v1.6.3 — SEPOOR + SEGARA + ANGKASA + KOMODITAS + BUS dalam satu peta · pemakaian pribadi</footer>
+<footer>NUSANTARA v1.6.4 — SEPOOR + SEGARA + ANGKASA + KOMODITAS + BUS dalam satu peta · pemakaian pribadi</footer>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 const DATA_B64="__DATA_B64__";
@@ -664,7 +664,7 @@ function normBus(b,svc){
   return{id,plate:b.plate||b.plate_number||b.bus||"",label:b.label||b.bus||b.plate||"Bus",
     service:String(b.service||svc||busService||"").toLowerCase(),
     layanan:b.layanan||b.layanan_name||"",koridor:b.koridor||b.koridor_code||"",
-    rute:b.rute||b.route||"",lat,lon,
+    rute:b.rute||b.route||"",jenis:b.jenis||"",jenis_label:b.jenis_label||b.jenis||"",po:b.po||b.nama_po||b.perusahaan||b.operator||"",lat,lon,
     speed:b.speed!=null?+b.speed:null,
     heading:b.heading!=null?+b.heading:(b.direct!=null?+b.direct:null),
     last_update:b.last_update||b.lastUpdate||b.updated_at||""};
@@ -935,6 +935,8 @@ function showBus(id,keep){
   openDetail(`<h2>🚌 ${bs.label}</h2>
     <div style="margin:4px 0"><span class="badge" style="background:${busColor(bs.service)}">${busLabel(bs.service)}</span> ${bs.plate?`<span class="badge">${bs.plate}</span>`:""}</div>
     ${kv("Plat nomor",bs.plate||"—")}${kv("Layanan",bs.layanan||busLabel(bs.service))}
+    ${bs.jenis||bs.service==="akap"?kv("Jenis",bs.jenis_label||bs.jenis||"—"):""}
+    ${bs.service==="akap"?kv("PO / Perusahaan",bs.po||"Tidak tersedia dari FMS"):""}
     ${bs.koridor?kv("Koridor",bs.koridor):""}${bs.rute?kv("Rute",bs.rute):""}
     ${kv("Kecepatan",bs.speed!=null?Math.round(bs.speed)+" km/j":"—")}
     ${kv("Arah",bs.heading!=null?Math.round(bs.heading)+"°":"—")}
@@ -1104,7 +1106,7 @@ function renderList(){
   }
   if(LAYERS.bus){
     const items=buses.slice(0,25);
-    html+=`<h3 style="font-size:12px;margin:8px 0 4px">🚌 Bus di area (${buses.length})</h3>`+(items.length?items.map(bs=>`<div class="item" data-kind="bus" data-ref="${encodeURIComponent(bs.id)}"><b>${bs.plate||bs.label}</b> <span class="badge" style="background:${busColor(bs.service)}">${busLabel(bs.service)}</span><small>${bs.layanan||""}${bs.koridor?" · koridor "+bs.koridor:""}${bs.speed!=null?" · "+Math.round(bs.speed)+" km/j":""}</small></div>`).join(""):`<small>${busNote||"Belum ada bus live di sini."}</small>`);
+    html+=`<h3 style="font-size:12px;margin:8px 0 4px">🚌 Bus di area (${buses.length})</h3>`+(items.length?items.map(bs=>`<div class="item" data-kind="bus" data-ref="${encodeURIComponent(bs.id)}"><b>${bs.plate||bs.label}</b> <span class="badge" style="background:${busColor(bs.service)}">${busLabel(bs.service)}</span><small>${bs.jenis_label||bs.layanan||""}${bs.po?" · PO "+bs.po:""}${bs.koridor?" · koridor "+bs.koridor:""}${bs.speed!=null?" · "+Math.round(bs.speed)+" km/j":""}</small></div>`).join(""):`<small>${busNote||"Belum ada bus live di sini."}</small>`);
   }
   $("list").innerHTML=html||"<small>Nyalakan layer transportasi untuk melihat daftar.</small>";
   $("list").querySelectorAll(".item").forEach(el=>el.onclick=()=>{
@@ -1122,13 +1124,13 @@ async function doSearch(){
   if(!kopdesDecoded){try{await ensureKopdes();}catch(e){}}
   const res=[];
   TRAINS.forEach((tr,i)=>{if((tr.cd+" "+tr.name+" "+(tr.rel||"")).toUpperCase().includes(q))res.push({k:"train",ref:i,t:`🚂 ${tr.name}`,s:`${tr.cd} · ${tr.rel||""}`});});
-  buses.forEach(bs=>{if(((bs.plate||"")+" "+(bs.label||"")+" "+(bs.layanan||"")).toUpperCase().includes(q))res.push({k:"bus",ref:bs.id,t:`🚌 ${bs.plate||bs.label}`,s:`${busLabel(bs.service)}${bs.koridor?" · koridor "+bs.koridor:""}`});});
+  buses.forEach(bs=>{if(((bs.plate||"")+" "+(bs.label||"")+" "+(bs.layanan||"")+" "+(bs.jenis||"")+" "+(bs.jenis_label||"")+" "+(bs.po||"")).toUpperCase().includes(q))res.push({k:"bus",ref:bs.id,t:`🚌 ${bs.plate||bs.label}`,s:`${busLabel(bs.service)}${bs.jenis_label?" · "+bs.jenis_label:""}${bs.po?" · PO "+bs.po:""}${bs.koridor?" · koridor "+bs.koridor:""}`});});
   try{
     if(q.length>=3){
       const d=await busJSON(`${API_BASE}/api/bus/akap?q=${encodeURIComponent(rawQ)}`);
       for(const bs of normBusList(d)){
         busSearchCache.set(bs.id,bs);
-        if(!res.some(r=>r.k==="bus"&&r.ref===bs.id))res.push({k:"bus",ref:bs.id,t:`🚌 ${bs.plate||bs.label}`,s:`${busLabel(bs.service)}${bs.koridor?" · koridor "+bs.koridor:""} · AKAP`});
+        if(!res.some(r=>r.k==="bus"&&r.ref===bs.id))res.push({k:"bus",ref:bs.id,t:`🚌 ${bs.plate||bs.label}`,s:`${busLabel(bs.service)} · ${bs.jenis_label||bs.jenis||"AKAP"}${bs.po?" · PO "+bs.po:""}`});
       }
     }
   }catch(e){}

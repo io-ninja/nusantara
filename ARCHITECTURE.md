@@ -428,13 +428,18 @@ Backend (2026-12-08); layer peta + pencarian bus di frontend v1.4.0 (2026-12-08,
 | `GET /api/bus/services` | Daftar layanan keempat service: BRT Nusantara (17), Teman Bus (7), KSPN (15), Perintis (32) — tiap layanan: `code`, `name`, `city`/`bptd`, `koridor_count`, `timezone` | 1 jam |
 | `GET /api/bus/koridor?service=brt\|tbs\|kspn\|perintis&code=...` | Koridor/trayek satu layanan: `koridor`, `rute`, `origin`, `toward`, `color`, `jam_operasional`, `is_operasional` | 1 jam |
 | `GET /api/bus/live?service=...&code=...&koridor=...` | Posisi live satu koridor, sudah dinormalisasi | 30 dtk |
-| `GET /api/bus/akap?bbox=S,W,N,E&q=...` | Semua bus AKAP live (1.484 saat dites 2026-12-08); `bbox` + `q` (cari plat/label) opsional | 45 dtk |
+| `GET /api/bus/akap?bbox=S,W,N,E&q=...` | Semua bus AKAP live (1.485 saat dites 2026-12-08, semua `jenis: "AKAP"`, tanpa field PO); `bbox` + `q` (cari plat/label/jenis/PO) opsional | 45 dtk |
 | `GET /api/bus/stream?service=...&code=...&koridor=...` atau `?service=akap&bbox=...` | SSE bus live (v1.5.0, diperbaiki v1.6.0): snapshot tiap 12 dtk + heartbeat 6 dtk, dari cache di atas (detail: §10.7) | 12 dtk |
 | `GET /api/bus/koridor/route?service=...&code=...&koridor=...` | Jalur koridor + halte, non-AKAP (v1.6.0): `{polyline:[[lat,lon]...], stops:[{name,lat,lon}], source, note}` — sumber MOTIS GTFS atau OSRM + halte MOTIS (detail: §10.8); AKAP → HTTP 400 | 24 jam |
 | `GET /health` | Tambahan field `bus`: `{"ok": true, "services": {brt, tbs, kspn, perintis}}` atau `{"ok": false, "error": ...}` | — |
 
 Semua posisi dinormalisasi ke `{id, label, bus, plate, service, layanan,
-koridor, rute, lat, lon, speed, heading, last_update}`. Error upstream → HTTP
+koridor, rute, jenis, jenis_label, po, lat, lon, speed, heading,
+last_update}`. `jenis` diteruskan dari FMS (AKAP/KSPN) dengan
+`jenis_label` bahasa sederhana; `po` hanya terisi bila FMS suatu saat
+mengirim field PO/perusahaan/operator — dump raw AKAP 2026-12-08
+(1.485 bus, semua `jenis: "AKAP"`) tidak punya field itu, jadi `po: null`
+dan panel menampilkan "Tidak tersedia dari FMS". Error upstream → HTTP
 502; parameter tidak lengkap/salah → HTTP 400.
 
 ### 10.3 BUG UPSTREAM — lat/lon tertukar di BRT & Teman Bus (wajib dibaca)
