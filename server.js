@@ -4,6 +4,10 @@
  *
  * Satu file, tanpa dependensi (Node 18+ saja, pakai fetch bawaan).
  * Menjalankan backend kapal + pesawat DAN menyajikan frontend (index.html).
+ * Frontend yang disajikan sudah termasuk layer Koperasi Desa Merah Putih
+ * v1.3.1 (83.308 titik, embedded gzip+base64 di index.html — tidak butuh
+ * endpoint API tambahan; server ini membaca index.html dari disk setiap
+ * request, jadi rebuild template.html + build.py langsung tersaji).
  *
  * Cara pakai (di folder hasil unzip):
  *   node server.js
