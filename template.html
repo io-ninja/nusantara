@@ -166,7 +166,7 @@ footer{flex:none;font-size:11px;padding:6px 12px;border-top:3px solid var(--ink)
   <div class="mapbtns"><button id="btnRefresh">↻ Refresh</button></div>
   <div id="detail" class="panel"></div>
 </main>
-<footer>NUSANTARA v1.3 — SEPOOR + SEGARA + ANGKASA + KOMODITAS dalam satu peta · pemakaian pribadi</footer>
+<footer>NUSANTARA v1.3.1 — SEPOOR + SEGARA + ANGKASA + KOMODITAS dalam satu peta · pemakaian pribadi</footer>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 const DATA_B64="__DATA_B64__";
@@ -493,14 +493,18 @@ function fmtRp(n){return"Rp"+Number(n).toLocaleString("id-ID");}
 function kopdesRadius(){const z=map.getZoom();return z<=7?3:(z<=9?4:5);}
 function kopdesDetailHtml(p){
   const isGerai=p[7]==="titik_gerai";
-  return `<h2>🏠 ${p[2]}</h2>
-  <div style="margin:4px 0"><span class="badge" style="background:${isGerai?"#2FBF71":"#4361EE"};color:#fff">${isGerai?"📍 Titik gerai asli":"📌 Posisi desa (SIMKOPDES)"}</span></div>
-  ${kv("Wilayah",`${p[3]}, ${p[4]} — ${p[5]}, ${p[6]}`)}
-  ${p[11]?kv("Status lahan",p[11]):""}${p[8]?kv("Status operasional",p[8]):""}
-  ${p[9]>0?kv("Omzet",fmtRp(p[9])):""}${p[10]>0?kv("Jumlah transaksi",Number(p[10]).toLocaleString("id-ID")):""}
-  ${p[12]===1?`<div style="margin-top:6px;font-size:13px;font-weight:700">⚠️ Koordinat dari sumber kemungkinan tidak akurat untuk desa ini.</div>`:""}
-  <div style="margin-top:8px;font-size:12px;line-height:1.5;background:#FFF3D6;border:2px solid #111;padding:8px">${KOPDES_HONEST}</div>
-  ${kv("Sumber",'SIMKOPDES snapshot 13 Agu 2026 via <a href="https://danylaksono.is-a.dev/kopdes-report/data/web/kopdes_points.parquet" target="_blank" rel="noopener">mirror danylaksono (CC-BY-4.0)</a>')}`;
+  const total=(kopdesDecoded?KOPDES.kopdes.length:KOPDES_TOTAL).toLocaleString("id-ID");
+  return `<div style="margin:-12px -12px 10px;padding:12px;background:var(--accent);border-bottom:3px solid var(--ink)">
+  <h2 style="font-size:19px;display:flex;align-items:center;gap:8px;margin:0"><span style="display:inline-block;width:14px;height:14px;background:#4361EE;border:3px solid var(--ink);flex:none"></span>${p[2]}</h2>
+  <div style="font-family:monospace;font-size:12px;margin-top:3px">${p[3]}, ${p[4]} — ${p[5]}, ${p[6]}</div></div>
+  <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px"><span style="border:2px solid var(--ink);padding:4px 8px;font-size:11px;font-weight:700;background:#fff">Layer: <b>Koperasi Desa Merah Putih</b></span><span style="border:2px solid var(--ink);padding:4px 8px;font-size:11px;font-weight:700;background:#fff">Total nasional: <b>${total} titik</b></span></div>
+  <div style="margin:2px 0 8px;padding:8px 10px;background:#FFF3D6;border:2px solid var(--ink);font-size:12px;line-height:1.5">${KOPDES_HONEST}</div>
+  ${kv("WILAYAH",`${p[3]}, ${p[4]}, ${p[5]}, ${p[6]}`)}
+  ${kv("JENIS TITIK",isGerai?"📍 Titik gerai asli":"📌 Posisi desa (SIMKOPDES)")}
+  ${p[11]?kv("STATUS LAHAN",p[11]):""}${p[8]?kv("STATUS OPERASIONAL",p[8]):""}
+  ${p[9]>0?kv("OMZET",fmtRp(p[9])):""}${p[10]>0?kv("JUMLAH TRANSAKSI",Number(p[10]).toLocaleString("id-ID")):""}
+  ${p[12]===1?kv("⚠️ PERHATIAN","Koordinat dari sumber kemungkinan tidak akurat untuk desa ini."):""}
+  <div style="margin-top:8px;font-size:11px;opacity:.65">Sumber: SIMKOPDES snapshot 13 Agu 2026 via mirror danylaksono (CC-BY-4.0) · <a href="https://danylaksono.is-a.dev/kopdes-report/data/web/kopdes_points.parquet" target="_blank" rel="noopener">Data titik (Parquet)</a></div>`;
 }
 function refreshKopdesLayer(){
   const st=pointState.kopdes;if(!st.on||!kopdesDecoded)return;

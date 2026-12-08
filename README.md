@@ -163,6 +163,7 @@ Python yang sudah ada); lalu daftarkan toggle, marker, legenda, dan sumbernya.
 - **v1.1** (2026-12-05) — polish responsive/intuitif (header ringkas, legenda kontekstual, pasar masuk pencarian).
 - **v1.2** (2026-12-07) — perbaikan legenda: legenda pindah ke panel "KETERANGAN WARNA" di sidebar (muncul juga di drawer HP), hanya menampilkan layer yang menyala; chip zoom disembunyikan saat panel detail/drawer terbuka.
 - **v1.3** (2026-12-08) — layer Koperasi Desa Merah Putih: 83.308 kopdes se-Indonesia (SIMKOPDES snapshot 13 Agu 2026, 1.039 titik gerai asli, label kejujuran di panel detail); min zoom 7 + cap 2.000 marker per viewport; masuk pencarian; footer + README diperbarui.
+- **v1.3.1** (2026-12-08) — panel detail Kopdes disamakan dengan gaya KOMODITAS v1.7: chip Layer + Total nasional, kotak kejujuran di atas baris, Jenis titik jadi baris (bukan badge), footer sumber + tautan Data titik (Parquet).
 - **Backend mandiri + jalan lokal (2026-12-07, frontend tetap v1.2):** NUSANTARA lepas dari proxy SEGARA (:8092) dan ANGKASA (:8093) — backend sendiri `proxy/proxy.py` di :8094 (juga menyajikan `index.html`), alternatif Node `server.js`, plus mode buka-langsung `index.html` (file://) lewat `API_BASE` + CORS. Detail: [ARCHITECTURE.md §7–§9](ARCHITECTURE.md).
 
 Pemakaian pribadi, non-komersial. Sebagian feed tidak resmi dan bisa berubah atau
