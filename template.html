@@ -166,7 +166,7 @@ footer{flex:none;font-size:11px;padding:6px 12px;border-top:3px solid var(--ink)
   <div class="mapbtns"><button id="btnRefresh">↻ Refresh</button></div>
   <div id="detail" class="panel"></div>
 </main>
-<footer>NUSANTARA v1.3.1 — SEPOOR + SEGARA + ANGKASA + KOMODITAS dalam satu peta · pemakaian pribadi</footer>
+<footer>NUSANTARA v1.3.2 — SEPOOR + SEGARA + ANGKASA + KOMODITAS dalam satu peta · pemakaian pribadi</footer>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 const DATA_B64="__DATA_B64__";
@@ -628,7 +628,7 @@ function renderList(){
     html+=`<h3 style="font-size:12px;margin:8px 0 4px">✈️ Pesawat di area (${planes.length})</h3>`+items.map(p=>`<div class="item" data-kind="plane" data-ref="${p.hex}"><b>${p.flight||p.callsign||p.hex.toUpperCase()}</b> ${p.type?`<span class="badge">${p.type}</span>`:""}<small>${p.origin||p.dest?`${p.origin||"?"} → ${p.dest||"?"} · `:""}${p.on_ground?"di darat":Math.round(p.alt_ft||0).toLocaleString("id-ID")+" ft"}</small></div>`).join("");
   }
   $("list").innerHTML=html||"<small>Nyalakan layer transportasi untuk melihat daftar.</small>";
-  document.querySelectorAll(".item").forEach(el=>el.onclick=()=>{
+  $("list").querySelectorAll(".item").forEach(el=>el.onclick=()=>{
     const k=el.dataset.kind,ref=el.dataset.ref;
     if(k==="train")showTrain(+ref);else if(k==="ship")showShip(ref);else if(k==="plane")showPlane(ref);
     if(window.innerWidth<=900)closeSide();
