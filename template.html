@@ -180,7 +180,7 @@ footer{flex:none;font-size:11px;padding:6px 12px;border-top:3px solid var(--ink)
   <div class="mapbtns"><button id="btnRefresh">↻ Refresh</button></div>
   <div id="detail" class="panel"></div>
 </main>
-<footer>NUSANTARA v1.6.0 — SEPOOR + SEGARA + ANGKASA + KOMODITAS + BUS dalam satu peta · pemakaian pribadi</footer>
+<footer>NUSANTARA v1.6.1 — SEPOOR + SEGARA + ANGKASA + KOMODITAS + BUS dalam satu peta · pemakaian pribadi</footer>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 const DATA_B64="__DATA_B64__";
@@ -493,7 +493,7 @@ function toggleFollowPlane(hex){followPlane=(followPlane===hex)?null:hex;if(foll
 // jadi frontend memakai lat/lon apa adanya dari /api/bus/*.
 // "Tidak ada bus live" itu normal (tidak ada bus jalan di koridor itu
 // saat dicek) — ditampilkan sebagai pesan ramah, bukan error.
-// STREAMING (v1.5.0, diperbaiki v1.6.0): posisi bus mengalir lewat SSE
+// STREAMING (v1.5.0, diperbaiki v1.6.0 + v1.6.1): posisi bus mengalir lewat SSE
 // /api/bus/stream (snapshot tiap 12 detik dari cache backend + heartbeat
 // 6 detik). Marker dipertahankan per id dan digerakkan mulus: lerp ~2 detik
 // ke posisi baru, lalu dead-reckoning dari speed (km/j) + heading sampai
@@ -506,9 +506,13 @@ function toggleFollowPlane(hex){followPlane=(followPlane===hex)?null:hex;if(foll
 // snapshot — lerp itu menarik marker KEMBALI ke titik lama dan membatalkan
 // dead-reckoning (gerakan maju 100 m dihapus tiap 12 dtk). Sejak v1.6.0
 // snapshot identik (posisi + last_update sama) TIDAK me-reset animasi.
-// Satu throw di busTick juga dulu mematikan animasi selamanya (busRaf
-// tetap null, tidak ada yang menjadwalkan ulang) — sekarang try/finally +
-// watchdog interval menjamin loop selalu hidup saat layer nyala.
+// v1.6.1 (cek browser nyata v1.6.0 GAGAL walau harness Node lolos:
+// marker pixel-identik lalu loncat): tick animasi dulu requestAnimationFrame
+// — rAF berhenti total saat halaman tidak dirender/di-occlude, dan
+// dead-reckoning dijangkar ke waktu snapshot diterima dengan cap 60 dtk
+// sehingga membeku di antara update feed. Sekarang tick setInterval 250 ms
+// (seperti pesawat) dan posisi tampil fungsi murni wall-clock dari
+// last_update feed (cap 120 dtk) + offset koreksi meluruh 3 dtk.
 const BUS_META={
   brt:{label:"BRT Nusantara",color:"#E63946"},
   tbs:{label:"Teman Bus",color:"#2A9D8F"},
@@ -535,7 +539,7 @@ const BUS_KORIDOR_FALLBACK={brt:{TSMG:"1"},tbs:{TBBS:"K1BM"},kspn:{MDN:"ID-SU-K0
 const BUS_CAP=2000,BUS_ICON_CAP=300;
 let buses=[],busMarkers=new Map(),busById=new Map(),busSearchCache=new Map();
 let busLayer=L.layerGroup(),busRouteLayer=L.layerGroup(),busRouteKey=null,busTimer=null,busService="brt",busLayanan=null,busKoridor=null;
-let busStream=null,busStreamOn=false,busStreamFail=0,busLastSnap=0,busAnim=new Map(),busRaf=null,busWatchdog=null;
+let busStream=null,busStreamOn=false,busStreamFail=0,busLastSnap=0,busAnim=new Map(),busTickTimer=null;
 let busServices=[],busLayananList=[],busKoridorList=[],busNote="";
 const busColor=s=>(BUS_META[s]||{color:"#141414"}).color;
 const busLabel=s=>(BUS_META[s]||{label:s}).label;
@@ -562,11 +566,16 @@ async function loadBusRoute(){
     L.polyline(pts,{color:"#141414",weight:7,opacity:0.85}).addTo(busRouteLayer);
     L.polyline(pts,{color:col,weight:4,opacity:0.95}).addTo(busRouteLayer);
     stops.forEach(s=>{
-      const m=L.circleMarker([+s.lat,+s.lon],{radius:5,color:"#141414",weight:1.5,fillColor:"#ffffff",fillOpacity:1});
-      m.bindTooltip(String(s.name||"Halte"),{direction:"top",offset:[0,-6]});
-      m.on("click",()=>showBusStop(s,d.source,d.note));
+      const m=L.circleMarker([+s.lat,+s.lon],{radius:7,color:"#141414",weight:2,fillColor:"#ffffff",fillOpacity:1,interactive:true});
+      m.bindTooltip(escHtml(String(s.name||"Halte")),{direction:"top",offset:[0,-8]});
+      m.bindPopup(`<b>🚏 ${escHtml(String(s.name||"Halte"))}</b>`);
+      m.on("mouseover",()=>m.openTooltip());
+      m.on("click",()=>{m.openPopup();showBusStop(s,d.source,d.note);});
       m.addTo(busRouteLayer);
+      if(m.bringToFront)m.bringToFront();
     });
+    // Pilih layanan/koridor -> peta terbang ke jalur koridor itu.
+    try{map.flyToBounds(L.latLngBounds(pts),{padding:[36,36]});}catch(e){}
     setBusRouteNote(`Jalur koridor: ${pts.length} titik, ${stops.length} halte${d.note?" — "+d.note:""}`);
   }catch(e){
     if(busRouteKey===key)setBusRouteNote("Jalur koridor belum bisa dimuat.");
@@ -724,6 +733,12 @@ function startBusStream(){
 function stopBusStream(){if(busStream){try{busStream.close();}catch(e){}busStream=null;}busStreamOn=false;}
 function restartBusStream(){stopBusStream();startBusStream();}
 function busSourceChanged(){stopBusStream();startBusStream();loadBuses();loadBusRoute();}
+function busFeedMs(s){
+  if(!s)return 0;
+  const m=String(s).match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
+  if(!m)return 0;
+  return Date.UTC(+m[1],+m[2]-1,+m[3],+m[4],+m[5],+m[6])-7*3600*1000;
+}
 function busAgeMs(s){
   // last_update FMS "YYYY-MM-DD HH:MM:SS" (WIB) -> umur dalam ms.
   if(!s)return 0;
@@ -737,32 +752,35 @@ function applyBusSnapshot(d){
   const prevById=busById;
   buses=normBusList(d).slice(0,BUS_CAP);
   busById=new Map(buses.map(x=>[x.id,x]));
-  // State animasi per bus: dari posisi yang sedang tampil -> posisi baru.
+  // State animasi per bus (v1.6.1): posisi tampil adalah fungsi murni
+  // wall-clock: posisi feed + dead-reckoning dari last_update feed
+  // (seperti pesawat: extrapolate dari ts), ditambah offset koreksi yang
+  // meluruh 3 detik supaya snapshot baru tidak membuat marker loncat.
+  // BUKAN rAF: tick-nya setInterval 250 ms (lihat busTick) — rAF berhenti
+  // total saat halaman tidak dirender/di-occlude (terbukti di cek browser
+  // v1.6.0: marker pixel-identik lalu loncat), interval tetap jalan
+  // (paling buruk ter-throttle) dan posisi selalu benar di tick berikut.
   buses.forEach(bs=>{
     const prev=prevById.get(bs.id);
-    // (a) Heading beku saat pelan (<5 km/j): arah GPS berisik saat bus
-    //     berhenti/bergerak pelan (mis. 296° -> 7° saat speed 0) — pakai
-    //     heading terakhir yang masih dipercaya.
     if(bs.speed!=null&&bs.speed<5&&prev&&prev.heading!=null)bs.heading=prev.heading;
-    // (b) Data lama: last_update >10 menit -> ditandai, tidak di-dead-reckon.
     bs.stale=busAgeMs(bs.last_update)>10*60*1000;
     const prevAnim=busAnim.get(bs.id);
-    // (c) Snapshot IDENTIK (posisi + last_update sama dengan snapshot lalu)
-    //     JANGAN me-reset animasi. Backend mengirim snapshot tiap 12 dtk
-    //     dari cache 30 dtk dan FMS update tiap bus hanya tiap beberapa
-    //     menit — reset di sini menarik marker kembali ke titik snapshot
-    //     lama dan membatalkan dead-reckoning yang sudah berjalan, sehingga
-    //     marker tampak diam lalu loncat (defek v1.5.0). Animasi yang sedang
-    //     berjalan dibiarkan; speed/heading/stale-nya diperbarui.
+    // Snapshot IDENTIK jangan me-reset apa pun (pelajaran v1.5.0).
     if(prev&&prevAnim&&prev.last_update===bs.last_update
        &&Math.abs(prev.lat-bs.lat)<0.00005&&Math.abs(prev.lon-bs.lon)<0.00005){
       prevAnim.speed=bs.speed;prevAnim.heading=bs.heading;prevAnim.stale=bs.stale;
       return;
     }
-    const m=busMarkers.get(bs.id);
-    const cur=m?m.getLatLng():null;
-    const from=cur?{lat:cur.lat,lon:cur.lng}:(prev?{lat:prev.lat,lon:prev.lon}:{lat:bs.lat,lon:bs.lon});
-    busAnim.set(bs.id,{x0:from.lat,y0:from.lon,x1:bs.lat,y1:bs.lon,t0:now,dur:2000,speed:bs.speed,heading:bs.heading,stale:bs.stale});
+    const anchorMs=busFeedMs(bs.last_update)||now;
+    const fresh={feedLat:bs.lat,feedLon:bs.lon,anchorMs,speed:bs.speed,heading:bs.heading,stale:bs.stale,offLat:0,offLon:0,offT0:now};
+    if(prevAnim){
+      const cur=busDisplayPos(prevAnim,now),tgt=busDisplayPos(fresh,now);
+      fresh.offLat=cur[0]-tgt[0];fresh.offLon=cur[1]-tgt[1];
+      // Koreksi absurd (>~2 km) = bus benar-benar pindah/teleport data:
+      // jangan dilerp, langsung ke posisi baru.
+      if(Math.abs(fresh.offLat)>0.02||Math.abs(fresh.offLon)>0.02){fresh.offLat=0;fresh.offLon=0;}
+    }
+    busAnim.set(bs.id,fresh);
   });
   for(const id of[...busAnim.keys()])if(!busById.has(id))busAnim.delete(id);
   if(!buses.length)setBusNote(busService==="akap"?"Belum ada bus AKAP live di area peta ini.":"Belum ada bus live di koridor ini saat ini — coba koridor atau layanan lain.");
@@ -773,54 +791,49 @@ function applyBusSnapshot(d){
   if(detailKind==="bus"&&detailRef&&busById.has(detailRef))showBus(detailRef,true);
   startBusAnim(); // jaminan: loop animasi hidup sesudah tiap snapshot
 }
+function busDisplayPos(a,nowMs){
+  // Posisi tampil = fungsi murni (state animasi, wall-clock). Dead-
+  // reckoning dijangkar ke last_update FEED (bukan waktu snapshot
+  // diterima — jangkar lama + cap 60 dtk membuat marker membeku di
+  // antara update feed yang berjarak beberapa menit). Cap 120 dtk:
+  // feed per bus update ~30-60 dtk + cache backend 30 dtk, jadi cap
+  // harus melewati itu supaya gerak tidak putus; koreksi offset di
+  // snapshot berikut menelan overshoot-nya. Stale (>10 mnt): diam.
+  let lat=a.feedLat,lon=a.feedLon;
+  if(!a.stale&&a.speed&&a.heading!=null){
+    let dt=(nowMs-a.anchorMs)/1000;
+    if(dt<0)dt=0;if(dt>120)dt=120;
+    const dist=(a.speed/3.6)*dt,tr=a.heading*Math.PI/180;
+    lat+=dist*Math.cos(tr)/111320;
+    lon+=dist*Math.sin(tr)/(111320*Math.cos(a.feedLat*Math.PI/180));
+  }
+  const k=Math.max(0,1-(nowMs-a.offT0)/3000);
+  return[lat+a.offLat*k,lon+a.offLon*k];
+}
 function busTick(){
-  busRaf=null;
-  try{
-    if(!LAYERS.bus||document.hidden)return;
-    const nowMs=Date.now();
-    // Watchdog: stream macet >45 detik -> matikan, polling yang ambil alih.
-    if(busStream&&busStreamOn&&nowMs-busLastSnap>45000){stopBusStream();loadBuses();}
-    for(const bs of buses){
-      const a=busAnim.get(bs.id);if(!a)continue;
-      const m=busMarkers.get(bs.id);if(!m)continue;
-      let lat,lon;
-      const p=Math.min(1,(nowMs-a.t0)/a.dur);
-      if(p<1){
-        const e=p*p*(3-2*p); // smoothstep: lerp ~2 detik, tanpa loncat
-        lat=a.x0+(a.x1-a.x0)*e;lon=a.y0+(a.y1-a.y0)*e;
-      }else if(a.stale){
-        // Data lama: tahan di posisi terakhir yang diketahui, jangan
-        // ditebak maju (dead-reckoning dari data basi menyesatkan).
-        lat=a.x1;lon=a.y1;
-      }else{
-        // Dead-reckoning dari posisi snapshot: speed (km/j) + heading.
-        // Dibatasi 60 detik — FMS update tiap bus hanya tiap beberapa
-        // menit, jadi ekstrapolasi lebih jauh dari itu tidak dipercaya.
-        let dt=Math.min(60,(nowMs-(a.t0+a.dur))/1000);
-        if(dt<0)dt=0;
-        const dist=((a.speed||0)/3.6)*dt,tr=(a.heading||0)*Math.PI/180;
-        lat=a.x1+dist*Math.cos(tr)/111320;
-        lon=a.y1+dist*Math.sin(tr)/(111320*Math.cos(a.x1*Math.PI/180));
-      }
-      m.setLatLng([lat,lon]);
-      // Putar ikon mengikuti heading (marker ikon saja, bukan titik).
-      if(!m._isDot&&a.heading!=null){
-        const el=m.getElement&&m.getElement();
-        const svg=el&&el.querySelector("svg");
-        if(svg)svg.style.transform=`rotate(${a.heading}deg)`;
-      }
+  if(!LAYERS.bus)return;
+  const nowMs=Date.now();
+  if(busStream&&busStreamOn&&nowMs-busLastSnap>45000){stopBusStream();loadBuses();}
+  for(const bs of buses){
+    const a=busAnim.get(bs.id);if(!a)continue;
+    const m=busMarkers.get(bs.id);if(!m)continue;
+    const pos=busDisplayPos(a,nowMs);
+    m.setLatLng(pos);
+    if(!m._isDot&&a.heading!=null){
+      const el=m.getElement&&m.getElement();
+      const svg=el&&el.querySelector("svg");
+      if(svg)svg.style.transform=`rotate(${a.heading}deg)`;
     }
-  }catch(e){
-    // Satu frame rusak tidak boleh mematikan animasi selamanya (defek
-    // v1.5.0: throw di sini membuat busRaf tetap null dan tidak ada yang
-    // menjadwalkan ulang loop-nya).
-    if(window.console&&console.warn)console.warn("busTick",e);
-  }finally{
-    // Loop selalu dijadwalkan ulang selama layer nyala & tab terlihat.
-    if(LAYERS.bus&&!document.hidden)busRaf=requestAnimationFrame(busTick);
+    // Panel detail: koordinat TAMPIL diperbarui tiap tick (250 ms) —
+    // sinyal objektif gerak di antara update feed, bisa dicek browser.
+    if(detailKind==="bus"&&detailRef===bs.id){
+      const el=document.getElementById("busDispCoord");
+      if(el)el.textContent=pos[0].toFixed(5)+", "+pos[1].toFixed(5);
+    }
   }
 }
-function startBusAnim(){if(busRaf==null)busRaf=requestAnimationFrame(busTick);}
+function startBusAnim(){if(busTickTimer==null){busTick();busTickTimer=setInterval(busTick,250);}}
+function stopBusAnim(){if(busTickTimer!=null){clearInterval(busTickTimer);busTickTimer=null;}}
 function renderBuses(){
   const seen=new Set();const z=map.getZoom(),sz=z<=6?18:(z<=8?22:26);
   buses.forEach((bs,i)=>{
@@ -829,10 +842,13 @@ function renderBuses(){
     if(i<BUS_ICON_CAP){
       const hit=Math.max(sz+14,38);
       const col=bs.stale?"#9AA0A6":busColor(bs.service); // data lama: abu-abu, redup
-      const icon=L.divIcon({className:"ship-ico",html:busSVG(bs.heading,col,sz),iconSize:[hit,hit],iconAnchor:[hit/2,hit/2]});
       if(m&&m._isDot){busLayer.removeLayer(m);m=null;}
-      if(m){if(!busAnim.has(bs.id))m.setLatLng([bs.lat,bs.lon]);m.setIcon(icon);}
-      else{m=L.marker([bs.lat,bs.lon],{icon});m.on("click",()=>showBus(bs.id));busMarkers.set(bs.id,m);m.addTo(busLayer);}
+      // setIcon hanya bila tampilan berubah — membuat ulang DOM ikon tiap
+      // snapshot (12 dtk) tidak perlu dan mengganggu elemen yang dianimasikan.
+      const iconKey=col+"|"+sz+"|"+(bs.stale?1:0);
+      if(m){if(!busAnim.has(bs.id))m.setLatLng([bs.lat,bs.lon]);
+        if(m._busIconKey!==iconKey){m._busIconKey=iconKey;m.setIcon(L.divIcon({className:"ship-ico",html:busSVG(bs.heading,col,sz),iconSize:[hit,hit],iconAnchor:[hit/2,hit/2]}));}}
+      else{m=L.marker([bs.lat,bs.lon],{icon:L.divIcon({className:"ship-ico",html:busSVG(bs.heading,col,sz),iconSize:[hit,hit],iconAnchor:[hit/2,hit/2]})});m._busIconKey=iconKey;m.on("click",()=>showBus(bs.id));busMarkers.set(bs.id,m);m.addTo(busLayer);}
       if(m&&m.setOpacity)m.setOpacity(bs.stale?0.55:1);
     }else{
       if(m&&!m._isDot){busLayer.removeLayer(m);m=null;}
@@ -857,11 +873,12 @@ function showBus(id,keep){
     ${bs.koridor?kv("Koridor",bs.koridor):""}${bs.rute?kv("Rute",bs.rute):""}
     ${kv("Kecepatan",bs.speed!=null?Math.round(bs.speed)+" km/j":"—")}
     ${kv("Arah",bs.heading!=null?Math.round(bs.heading)+"°":"—")}
-    ${bs.lat!=null?kv("Koordinat",bs.lat.toFixed(5)+", "+bs.lon.toFixed(5)):""}
+    ${bs.lat!=null?kv("Koordinat GPS terakhir",bs.lat.toFixed(5)+", "+bs.lon.toFixed(5)):""}
+    <div class="kv"><span>Koordinat tampil (bergerak)</span><b id="busDispCoord">${(()=>{const a=busAnim.get(bs.id);const p=a?busDisplayPos(a,Date.now()):[bs.lat,bs.lon];return p[0].toFixed(5)+", "+p[1].toFixed(5);})()}</b></div>
     ${bs.stale?kv("⚠️ Data","Posisi terakhir sudah lama — bus mungkin sudah pindah dari titik ini"):""}
     ${kv("Update terakhir",fmtBusTime(bs.last_update))}
     ${kv("Sumber","MitraDarat FMS")}`);
-  if(!keep)map.flyTo([bs.lat,bs.lon],Math.max(map.getZoom(),10));
+  if(!keep){const a=busAnim.get(bs.id);map.flyTo(a?busDisplayPos(a,Date.now()):[bs.lat,bs.lon],Math.max(map.getZoom(),10));}
 }
 $("busLayananSel").addEventListener("change",e=>{busLayanan=e.target.value;loadBusKoridor();});
 $("busKoridorSel").addEventListener("change",e=>{busKoridor=e.target.value;busSourceChanged();});
@@ -1100,7 +1117,7 @@ function toggleLayer(k){
   if(k==="train"){$("trainCtl").style.display=LAYERS.train?"block":"none";if(LAYERS.train){trainLayer.addTo(map);refreshTrains();}else{map.removeLayer(trainLayer);$("stTrain").textContent="–";}}
   if(k==="ship"){$("shipFilters").style.display=LAYERS.ship?"block":"none";if(LAYERS.ship){shipLayer.addTo(map);$("stShip").textContent="…";loadShips();shipTimer=setInterval(loadShips,60000);}else{map.removeLayer(shipLayer);clearInterval(shipTimer);$("stShip").textContent="–";ships=[];}}
   if(k==="plane"){$("planeFilters").style.display=LAYERS.plane?"block":"none";if(LAYERS.plane){planeLayer.addTo(map);$("stPlane").textContent="…";loadPlanes();planeTimer=setInterval(loadPlanes,15000);}else{map.removeLayer(planeLayer);clearInterval(planeTimer);$("stPlane").textContent="–";planes=[];}}
-  if(k==="bus"){$("busFilters").style.display=LAYERS.bus?"block":"none";if(LAYERS.bus){busLayer.addTo(map);busRouteLayer.addTo(map);$("stBus").textContent="…";loadBusServices().then(()=>onBusServiceChange());startBusAnim();busTimer=setInterval(loadBuses,30000);busWatchdog=setInterval(()=>{if(LAYERS.bus&&!document.hidden&&busRaf==null)startBusAnim();},1000);}else{map.removeLayer(busLayer);map.removeLayer(busRouteLayer);clearInterval(busTimer);clearInterval(busWatchdog);stopBusStream();busAnim.clear();$("stBus").textContent="–";$("nBus").textContent="–";buses=[];busById.clear();setBusNote("");setBusRouteNote("");}}
+  if(k==="bus"){$("busFilters").style.display=LAYERS.bus?"block":"none";if(LAYERS.bus){busLayer.addTo(map);busRouteLayer.addTo(map);$("stBus").textContent="…";loadBusServices().then(()=>onBusServiceChange());startBusAnim();busTimer=setInterval(loadBuses,30000);}else{map.removeLayer(busLayer);map.removeLayer(busRouteLayer);clearInterval(busTimer);stopBusAnim();stopBusStream();busAnim.clear();$("stBus").textContent="–";$("nBus").textContent="–";buses=[];busById.clear();setBusNote("");setBusRouteNote("");}}
   renderLegend();
   renderList();
 }

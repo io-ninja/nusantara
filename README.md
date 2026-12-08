@@ -75,12 +75,20 @@ Detail lengkap (endpoint, parameter, cache, aturan dedupe) ada di
 - **Endpoint proxy:** `/api/bus/services` (BRT 17, Teman Bus 7, KSPN 15,
   Perintis 32 layanan), `/api/bus/koridor`, `/api/bus/live`, `/api/bus/akap`
   (1.484 bus live saat dites 2026-12-08), plus status bus di `/health`.
-- **Streaming (v1.5.0, diperbaiki v1.6.0):** `GET /api/bus/stream?service=...&code=...&koridor=...`
+- **Streaming (v1.5.0, diperbaiki v1.6.0 + v1.6.1):** `GET /api/bus/stream?service=...&code=...&koridor=...`
   (atau `?service=akap&bbox=...`) — SSE, snapshot posisi tiap 12 detik dari
   cache backend (live 30–45 dtk) + heartbeat 6 detik. Frontend
-  menggerakkan marker mulus: lerp ~2 detik ke posisi baru, lalu
-  dead-reckoning dari kecepatan + arah (cap 60 detik); jeda saat tab hidden /
-  layer mati; polling 30 detik sebagai fallback bila SSE gagal. Cap 2.000 marker.
+  menggerakkan marker mulus dengan tick `setInterval` 250 ms (seperti
+  pesawat): posisi tampil = fungsi wall-clock dari `last_update` feed +
+  dead-reckoning kecepatan/arah (cap 120 detik) + offset koreksi meluruh
+  3 detik; polling 30 detik sebagai fallback bila SSE gagal. Cap 2.000
+  marker. **v1.6.1:** tick lama `requestAnimationFrame` berhenti saat
+  halaman tidak dirender/di-occlude (cek browser nyata v1.6.0: marker
+  diam lalu loncat walau harness Node lolos) — diganti interval; panel
+  detail kini menampilkan "Koordinat tampil (bergerak)" yang berubah
+  tiap tick, terpisah dari koordinat GPS terakhir; halte klik/hover
+  menampilkan nama (popup+tooltip); memilih layanan/koridor menerbangkan
+  peta ke bounds jalur koridor.
   **v1.6.0 memperbaiki defek v1.5.0** (marker tampak diam lalu loncat karena
   snapshot identik tiap 12 detik selalu me-reset animasi dan membatalkan
   dead-reckoning): snapshot identik kini tidak me-reset animasi; heading
@@ -202,6 +210,11 @@ Python yang sudah ada); lalu daftarkan toggle, marker, legenda, dan sumbernya.
 - **v1.3** (2026-12-08) — layer Koperasi Desa Merah Putih: 83.308 kopdes se-Indonesia (SIMKOPDES snapshot 13 Agu 2026, 1.039 titik gerai asli, label kejujuran di panel detail); min zoom 7 + cap 2.000 marker per viewport; masuk pencarian; footer + README diperbarui.
 - **v1.3.1** (2026-12-08) — panel detail Kopdes disamakan dengan gaya KOMODITAS v1.7: chip Layer + Total nasional, kotak kejujuran di atas baris, Jenis titik jadi baris (bukan badge), footer sumber + tautan Data titik (Parquet).
 - **v1.3.2** (2026-12-08) — perbaiki klik hasil pencarian terpadu yang mati: `renderList()` dulu mengikat `onclick` ke semua `.item` di halaman (termasuk hasil pencarian di `#searchRes`), menimpa handler pencarian — sekarang dibatasi ke `#list` saja.
+- **v1.6.1** (2026-12-08) — perbaikan gerak bus putaran kedua: tick animasi
+  `requestAnimationFrame` → `setInterval` 250 ms, dead-reckoning dijangkar
+  ke `last_update` feed (cap 120 detik) + offset koreksi meluruh 3 detik,
+  koordinat tampil bergerak di panel detail, halte popup/tooltip nama,
+  pilih koridor → peta terbang ke bounds jalur.
 - **v1.6.0** (2026-12-08) — perbaikan animasi streaming bus + jalur koridor
   & halte: (1) snapshot SSE identik tidak lagi me-reset animasi (akar defek
   "marker diam lalu loncat" v1.5.0), heading beku saat <5 km/j, bus basi

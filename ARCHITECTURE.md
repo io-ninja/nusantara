@@ -497,12 +497,11 @@ sumber. "Streaming" di sini dibangun di atas polling, di sisi backend:
   menyala, dengan URL sesuai layanan/koridor (AKAP: bbox viewport saat ini;
   peta digeser → stream AKAP di-restart dengan bbox baru). Marker
   dipertahankan per id (tidak dihancurkan/dibuat ulang): tiap snapshot
-  menyimpan animasi dari posisi tampil saat ini → posisi baru, lalu
-  `requestAnimationFrame` menggerakkan marker dengan lerp smoothstep
-  ~2 detik; setelah sampai, marker lanjut **dead-reckoning** dari
-  `speed` (km/j) + `heading` (`direct`, derajat) sampai snapshot
-  berikutnya, dibatasi 60 detik supaya bus yang berhenti/berbelok tidak
-  kabur (v1.6.0; v1.5.0 batasnya 30 detik). Ikon bus diputar mengikuti heading tiap frame. Bila tidak ada
+  menyimpan state dead-reckoning (v1.6.1: posisi feed + jangkar
+  `last_update` + offset koreksi meluruh 3 detik); tick `setInterval`
+  250 ms menggerakkan marker ke posisi tampil fungsi wall-clock
+  (dead-reckoning `speed` + `heading`, cap 120 detik). Ikon bus diputar
+  mengikuti heading tiap tick. Bila tidak ada
   event 10 detik setelah dibuka (mis. nginx mengembalikan HTML karena
   rute stream belum terpasang), stream ditutup dan polling 30 detik
   mengambil alih; watchdog mematikan stream yang macet >45 detik.
@@ -532,6 +531,30 @@ sumber. "Streaming" di sini dibangun di atas polling, di sisi backend:
   (matematika lerp/DR, snapshot identik tidak snap-back, heading beku,
   bus basi ditahan, loop selamat dari throw) — **verifikasi gerakan di
   browser nyata tetap harus dilakukan** (parent).
+- **Perbaikan v1.6.1 — cek browser nyata v1.6.0 GAGAL (2026-12-08
+  15:35–15:44 WIB, TSMG/1):** jalur + 49 halte tampil, tapi marker +
+  panel diam total di antara update feed lalu loncat (K1 07 47 km/j
+  pixel-identik antar sampel). Akar di jalur browser nyata, dua lapis:
+  (1) tick animasi hanya `requestAnimationFrame` — rAF berhenti total
+  saat halaman tidak dirender/di-occlude/throttled, beda dengan pesawat
+  yang memakai `setInterval` 1 detik + `extrapolate()` dari timestamp
+  feed dan terbukti jalan di aplikasi yang sama; harness Node tidak
+  bisa menangkap ini. (2) Dead-reckoning dijangkar ke waktu snapshot
+  DITERIMA dengan cap 60 detik, padahal feed per bus update ~30–60
+  detik + cache backend 30 detik — marker membeku sebelum feed berikut
+  tiba. v1.6.1: tick `setInterval` 250 ms; posisi tampil fungsi murni
+  wall-clock (`busDisplayPos`): posisi feed + dead-reckoning dari
+  `last_update` feed (cap 120 detik; stale >10 menit tetap diam,
+  heading beku <5 km/j tetap) + offset koreksi dari posisi tampil lama
+  yang meluruh 3 detik (snapshot identik tetap tidak me-reset apa pun;
+  koreksi >~2 km dibuang). Ikon marker tidak lagi dibuat ulang tiap
+  snapshot (`setIcon` hanya bila warna/ukuran/stale berubah). Panel
+  detail menampilkan **"Koordinat tampil (bergerak)"** diperbarui tiap
+  tick, terpisah dari "Koordinat GPS terakhir" + `last_update` — sinyal
+  objektif untuk cek browser: koordinat tampil harus berubah di antara
+  update feed untuk bus berkecepatan >0. Halte: radius 7 +
+  popup nama saat klik + tooltip saat hover. Memilih layanan/koridor
+  menerbangkan peta ke bounds polyline koridor (`flyToBounds`).
 - **nginx** (`default.conf`): `location = /api/bus/stream` (exact match,
   menang atas prefix `/api/bus`) dengan `proxy_buffering off`,
   `proxy_cache off`, `proxy_read_timeout 3600s`, HTTP/1.1 + `Connection:
